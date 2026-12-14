@@ -136,30 +136,31 @@ def test_bots_and_organisations_are_refused(repo, github):
     assert not run(github, repo, new_data_submission(repo)).ok
 
 
-def merged_pr(number, uid, days_ago):
-    when = (NOW - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {"number": number, "user": {"id": uid}, "merged_at": when, "updated_at": when}
-
-
 def test_three_merged_in_seven_days_blocks_a_fourth(repo, github):
-    github.closed = [merged_pr(n, ALICE, 1) for n in (1, 2, 3)]
+    github.merges["alice"] = [NOW - timedelta(days=1)] * 3
     assert any("7 days" in p for p in run(github, repo, new_data_submission(repo)).problems)
 
 
 def test_merges_older_than_seven_days_or_by_others_do_not_count(repo, github):
-    github.closed = [
-        merged_pr(1, ALICE, 8),
-        merged_pr(2, ALICE, 9),
-        merged_pr(3, 303, 1),
-        merged_pr(4, ALICE, 2),
-        {
-            "number": 9,
-            "user": {"id": ALICE},
-            "merged_at": None,
-            "updated_at": "2026-12-13T00:00:00Z",
-        },
-    ]
+    github.merges["alice"] = [NOW - timedelta(days=8), NOW - timedelta(days=9)]
+    github.merges["alice"].append(NOW - timedelta(days=2))
+    github.merges["carol"] = [NOW - timedelta(days=1)] * 5
     assert run(github, repo, new_data_submission(repo)).ok
+
+
+def test_merge_count_is_asked_by_author_login(repo, github):
+    """The count comes from a search by author (one request), not from paging through
+    closed pull requests, so a flood of other closed pull requests cannot hide merges."""
+    asked = []
+    real = github.count_merged_by
+
+    def spy(repo_name, login, since):
+        asked.append((login, since))
+        return real(repo_name, login, since)
+
+    github.count_merged_by = spy
+    run(github, repo, new_data_submission(repo))
+    assert asked == [("alice", NOW - timedelta(days=7))]
 
 
 def test_second_open_submission_is_refused(repo, github):
@@ -265,5 +266,61 @@ def test_revoked_publisher_cannot_submit(repo, github):
 
 def test_invalid_revocation_list_fails_closed(repo, github):
     (repo / "revoked.json").write_text('{"extensions": []}\n')
+    report = run(github, repo, new_data_submission(repo))
+    assert any("revoked.json on main is invalid" in p for p in report.problems)
+
+
+def test_first_key_passes_without_a_note(repo, github):
+    write_publisher(repo, "alice", ALICE)
+    head = head_of(repo)
+    write_publisher(head, "alice", ALICE, keypair()[1])
+    report = run(github, repo, head)
+    assert report.problems == [] and not any("rotation" in n for n in report.notes)
+
+
+def test_key_rotation_passes_the_rules_but_says_the_owner_reviews_it(repo, github):
+    write_publisher(repo, "alice", ALICE, keypair()[1])
+    head = head_of(repo)
+    write_publisher(head, "alice", ALICE, keypair()[1])
+    report = run(github, repo, head)
+    assert report.problems == []
+    assert any("Key rotation is reviewed by the owner" in n for n in report.notes)
+    assert "Key rotation" in render(report)
+
+
+def revoke(repo, entry):
+    (repo / "revoked.json").write_text(
+        json.dumps(
+            {
+                "extensions": [],
+                "publishers": [{**entry, "reason": "Spam.", "revoked_at": "2026-12-01T10:00:00Z"}],
+            }
+        )
+    )
+
+
+def test_revoked_account_cannot_come_back_under_a_new_login(repo, github):
+    write_publisher(repo, "mallory", 404)
+    revoke(repo, {"publisher": "mallory"})
+    github.add_user("mallory2", 404)
+    head = new_data_submission(repo, login="mallory2", uid=404, name="again")
+    report = run(github, repo, head, login="mallory2", uid=404)
+    assert "this GitHub account belongs to a revoked publisher" in report.problems
+
+
+def test_revocation_entry_may_carry_the_id_when_the_record_is_gone(repo, github):
+    revoke(repo, {"publisher": "mallory", "github_id": 404})
+    github.add_user("mallory2", 404)
+    head = new_data_submission(repo, login="mallory2", uid=404, name="again")
+    report = run(github, repo, head, login="mallory2", uid=404)
+    assert "this GitHub account belongs to a revoked publisher" in report.problems
+
+
+@pytest.mark.parametrize("bad", ['"404"', "0", "-1", "true"])
+def test_revocation_github_id_must_be_a_positive_integer(repo, github, bad):
+    (repo / "revoked.json").write_text(
+        '{"extensions": [], "publishers": [{"publisher": "mallory", "reason": "Spam.",'
+        f' "revoked_at": "2026-12-01T10:00:00Z", "github_id": {bad}}}]}}\n'
+    )
     report = run(github, repo, new_data_submission(repo))
     assert any("revoked.json on main is invalid" in p for p in report.problems)

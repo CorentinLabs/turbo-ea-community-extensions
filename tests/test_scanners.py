@@ -58,7 +58,7 @@ def scan_root(tmp_path, files: dict[str, str] | None = None, copy: Path | None =
     return root
 
 
-def run_semgrep(root: Path) -> dict[str, set[str]]:
+def run_semgrep(root: Path, strict_ok: bool = True) -> dict[str, set[str]]:
     import json
 
     r = subprocess.run(
@@ -71,6 +71,9 @@ def run_semgrep(root: Path) -> dict[str, set[str]]:
             "off",
             "--disable-nosem",
             "--no-git-ignore",
+            "--max-target-bytes",
+            "0",
+            "--strict",
             "--quiet",
             "--json",
             "submission",
@@ -80,16 +83,29 @@ def run_semgrep(root: Path) -> dict[str, set[str]]:
         text=True,
         timeout=300,
     )
-    assert r.returncode in (0, 1), r.stderr[-2000:]
+    if strict_ok:
+        assert r.returncode in (0, 1), r.stderr[-2000:]
     found: dict[str, set[str]] = {}
     for res in json.loads(r.stdout)["results"]:
         found.setdefault(Path(res["path"]).name, set()).add(res["check_id"].rsplit(".", 1)[-1])
+    if not strict_ok:
+        found["__exit__"] = {str(r.returncode)}
     return found
 
 
 def run_bandit(root: Path) -> int:
     return subprocess.run(
-        ["bandit", "-r", str(root / "submission"), "--ignore-nosec", "-t", BANDIT_TESTS, "-q"],
+        [
+            "bandit",
+            "-r",
+            str(root / "submission"),
+            "-x",
+            "",
+            "--ignore-nosec",
+            "-t",
+            BANDIT_TESTS,
+            "-q",
+        ],
         capture_output=True,
         text=True,
         timeout=300,
@@ -133,6 +149,36 @@ def test_bandit_passes_sdk_grants_secrets_and_outbound_http(tmp_path, fixture):
 def test_bandit_flags_dangerous_code_even_with_nosec(tmp_path, name):
     text = DANGEROUS_PY[name].rstrip("\n") + "  # nosec\n"
     assert run_bandit(scan_root(tmp_path, {name: text})) == 1
+
+
+def test_the_tests_run_the_scanners_with_the_script_settings():
+    assert "--max-target-bytes 0 --strict" in SCRIPT
+    assert "bandit -r \"$target\" -x ''" in SCRIPT
+
+
+@semgrep
+def test_semgrep_fails_on_a_file_it_can_only_partly_parse(tmp_path):
+    # A file shaped to break the parser must fail the job, not be skipped in silence.
+    found = run_semgrep(
+        scan_root(tmp_path, {"broken.js": "function (((( {{{ ]]] eval(x\n@@@ %%\n"}),
+        strict_ok=False,
+    )
+    assert found["__exit__"] != {"0"} and found["__exit__"] != {"1"}
+
+
+@semgrep
+def test_semgrep_scans_a_file_past_its_default_size_limit(tmp_path):
+    big = "x = 1\n" * 200_000 + "eval(input())\n"  # about 1.2 MB, past semgrep's 1 MB default
+    assert "big.py" in run_semgrep(scan_root(tmp_path, {"big.py": big}))
+
+
+@bandit
+@pytest.mark.parametrize("folder", ["__pycache__", ".git", ".tox", "x.egg"])
+def test_bandit_scans_folders_it_would_skip_by_default(tmp_path, folder):
+    root = scan_root(tmp_path)
+    (root / "submission" / folder).mkdir()
+    (root / "submission" / folder / "a.py").write_text(DANGEROUS_PY["system.py"])
+    assert run_bandit(root) == 1
 
 
 def test_connector_fixture_uses_network_grants_and_secrets():

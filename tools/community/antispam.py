@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -32,19 +33,16 @@ def account_problems(api: GitHub, login: str, author_id: int, now: datetime) -> 
 
 
 def rate_problems(
-    api: GitHub, repo: str, author_id: int, pr_number: int, now: datetime
+    api: GitHub, repo: str, author_login: str, author_id: int, pr_number: int, now: datetime
 ) -> list[str]:
     problems = []
     since = now - timedelta(days=7)
-    merged = [
-        p
-        for p in api.list_closed_pulls_since(repo, since)
-        if (p.get("user") or {}).get("id") == author_id
-        and p.get("merged_at")
-        and parse_time(p["merged_at"]) >= since
-        and p.get("number") != pr_number
-    ]
-    if len(merged) >= MAX_MERGED_SUBMISSIONS_PER_WEEK:
+    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]){0,38}", author_login):
+        return [f"the login {author_login!r} is not a GitHub login"]
+    # Counted by the search API (one request), so merges cannot be pushed out of sight by a
+    # flood of other closed pull requests. This pull request is open, so it never counts.
+    merged = api.count_merged_by(repo, author_login, since)
+    if merged >= MAX_MERGED_SUBMISSIONS_PER_WEEK:
         problems.append(
             f"at most {MAX_MERGED_SUBMISSIONS_PER_WEEK} pull requests per author are merged in "
             "any 7 days; try again later"

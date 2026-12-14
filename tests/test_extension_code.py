@@ -2,6 +2,7 @@ import hashlib
 import json
 import shutil
 
+import pytest
 from conftest import (
     FakePyPI,
     build_wheel,
@@ -180,14 +181,68 @@ def test_committed_wheels_and_binaries_are_refused(tmp_path, keys):
     assert any("file type not accepted" in p for p in problems)
 
 
-def test_svg_logo_with_script_is_refused(tmp_path, keys):
+@pytest.mark.parametrize(
+    "svg",
+    [
+        '<svg xmlns="http://www.w3.org/2000/svg"><script>x()</script></svg>',
+        '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>',
+    ],
+    ids=["with-script", "harmless"],
+)
+def test_any_svg_is_refused(tmp_path, keys, svg):
     priv, pub = keys
     ext = make_code_extension(tmp_path, "alice", priv, sign=False)
-    (ext / "logo.svg").write_text(
-        '<svg xmlns="http://www.w3.org/2000/svg"><script>x()</script></svg>'
-    )
+    (ext / "logo.png").unlink()
+    (ext / "logo.svg").write_text(svg)
+    set_manifest(ext, logo="logo.svg")
     sign_code_extension(ext, priv, wheels=dict([own_wheel(ext)]))
-    assert any("SVG" in p for p in check(ext, pub))
+    assert any("SVG files are not accepted" in p for p in check(ext, pub))
+
+
+@pytest.mark.parametrize(
+    "name,data",
+    [
+        ("logo.png", b"GIF89a" + b"\0" * 32),
+        ("logo.jpg", b"\x89PNG\r\n\x1a\n" + b"\0" * 32),
+        ("logo.webp", b"RIFF\0\0\0\0WAVE" + b"\0" * 32),
+    ],
+)
+def test_logo_whose_bytes_do_not_match_its_name_is_refused(tmp_path, keys, name, data):
+    priv, pub = keys
+    ext = make_code_extension(tmp_path, "alice", priv, sign=False)
+    (ext / "logo.png").unlink()
+    (ext / name).write_bytes(data)
+    set_manifest(ext, logo=name)
+    sign_code_extension(ext, priv, wheels=dict([own_wheel(ext)]))
+    assert any(p.startswith(f"{name}: the file is not a") for p in check(ext, pub))
+
+
+def test_code_file_over_512_kib_is_refused(tmp_path, keys):
+    priv, pub = keys
+    ext = make_code_extension(tmp_path, "alice", priv, sign=False)
+    (ext / "frontend" / "big.js").write_text("// x\n" * (512 * 1024 // 5 + 1))
+    sign_code_extension(ext, priv, wheels=dict([own_wheel(ext)]))
+    assert any("frontend/big.js: larger than 512 KiB" in p for p in check(ext, pub))
+
+
+def test_more_than_twenty_dependency_wheels_are_refused_before_any_pypi_lookup(tmp_path, keys):
+    priv, pub = keys
+    ext = make_code_extension(tmp_path, "alice", priv, sign=False)
+    deps = {}
+    for i in range(21):
+        src = tmp_path / f"dep{i}" / f"dep{i}"
+        src.mkdir(parents=True)
+        (src / "__init__.py").write_text("X = 1\n")
+        name, data = build_wheel(src.parent, f"dep{i}", "1.0.0")
+        deps[name] = data
+    sign_code_extension(ext, priv, wheels=dict([own_wheel(ext), *deps.items()]))
+
+    class NoLookups:
+        def file_sha256(self, *args):
+            raise AssertionError("no PyPI lookup past the wheel cap")
+
+    problems = check(ext, pub, pypi=NoLookups())
+    assert any("22 wheels; at most 20 dependency wheels" in p for p in problems)
 
 
 def test_import_of_core_internals_is_refused_by_teax_lint(tmp_path, keys):

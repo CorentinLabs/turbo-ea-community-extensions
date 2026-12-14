@@ -8,11 +8,11 @@ import re
 
 # A publisher is a lower-cased GitHub login; never two hyphens in a row, so "--" is an
 # unambiguous separator inside an extension key.
-PUBLISHER_RE = re.compile(r"^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}$")
-EXT_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+PUBLISHER_RE = re.compile(r"^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}\Z")
+EXT_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 # Core's KEY_PATTERN (bundle.py / teax.py).
-KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
-VERSION_RE = re.compile(r"^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$")
+KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}\Z")
+VERSION_RE = re.compile(r"^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\Z")
 
 DATA_PREFIX = "community-"
 CODE_PREFIX = "local-"
@@ -48,7 +48,11 @@ MAX_CODE_BUNDLE_BYTES = 5 * MiB
 MAX_CODE_SOURCE_BYTES = 10 * MiB
 MAX_SOURCE_FILES = 500
 MAX_TEXT_FILE_BYTES = 2 * MiB
+# Each source or text file of an author-signed extension (what the scanners read).
+MAX_CODE_FILE_BYTES = 512 * 1024
 MAX_LOGO_BYTES = 512 * 1024
+# Third-party dependency wheels in one author-signed bundle (each is looked up on PyPI).
+MAX_DEPENDENCY_WHEELS = 20
 
 # --- archives (a .teax bundle and the wheels inside it) ----------------------------------
 

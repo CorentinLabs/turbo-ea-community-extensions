@@ -57,13 +57,18 @@ run "gitleaks (secrets)" gitleaks dir "$target" --config "$trusted/.gitleaks.tom
   --gitleaks-ignore-path "$scratch/empty"
 
 if find "$target" -type f -name '*.py' | grep -q .; then
-  run "bandit (Python)" bandit -r "$target" --ignore-nosec -t "$BANDIT_TESTS" -q
+  # -x '' clears bandit's default excludes (.git, __pycache__, .tox, *.egg, ...): a submission
+  # cannot hide a Python file from it by the name of the folder it sits in.
+  run "bandit (Python)" bandit -r "$target" -x '' --ignore-nosec -t "$BANDIT_TESTS" -q
 fi
 
+# --max-target-bytes 0 scans every file whatever its size (the rules cap files at 512 KiB, this
+# is the second wall); --strict fails the job on any file semgrep can only partly parse, so a
+# file shaped to break the parser is a failure, not a silent skip.
 # shellcheck disable=SC2016  # expanded by the inner bash, from its arguments
 run "semgrep (Python and JavaScript)" bash -c \
   'cd "$1" && semgrep scan --config "$2/.semgrep" --metrics off --disable-nosem --error \
-     --no-git-ignore --quiet submission' _ "$scratch" "$trusted"
+     --no-git-ignore --max-target-bytes 0 --strict --quiet submission' _ "$scratch" "$trusted"
 
 manifests="$(find "$target" -type f \( -name package.json -o -name package-lock.json \
   -o -name yarn.lock -o -name pnpm-lock.yaml -o -name 'requirements*.txt' \

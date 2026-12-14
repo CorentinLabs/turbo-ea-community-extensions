@@ -9,10 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from community.limits import MAX_REASON_LENGTH, PUBLISHER_RE, VERSION_RE
+from community.limits import KEY_RE, MAX_REASON_LENGTH, PUBLISHER_RE, VERSION_RE
 from community.text import free_text_problems
 
-_ISO_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+_ISO_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 PUBLISHER_FIELDS = {"github_id", "login", "key"}
 
 
@@ -80,7 +80,7 @@ def parse_publisher(data: bytes, filename_login: str) -> tuple[Publisher | None,
     login = obj.get("login")
     gid = obj.get("github_id")
     key = obj.get("key")
-    if not isinstance(login, str) or login != filename_login or not PUBLISHER_RE.match(login):
+    if not isinstance(login, str) or login != filename_login or not PUBLISHER_RE.fullmatch(login):
         problems.append(f"{where}: login must equal the file name, lower-cased ({filename_login})")
     if not isinstance(gid, int) or isinstance(gid, bool) or gid <= 0:
         problems.append(f"{where}: github_id must be the account's positive numeric id")
@@ -101,7 +101,7 @@ def load_publisher(repo_dir: Path, login: str) -> tuple[Publisher | None, list[s
 
 
 def _revocation_time_problem(where: str, value: Any) -> list[str]:
-    if not isinstance(value, str) or not _ISO_UTC.match(value):
+    if not isinstance(value, str) or not _ISO_UTC.fullmatch(value):
         return [f"{where}.revoked_at must look like 2026-12-14T10:00:00Z"]
     return []
 
@@ -125,12 +125,12 @@ def parse_revoked(data: bytes) -> tuple[dict[str, list[dict[str, Any]]], list[st
             continue
         key = entry["key"]
         versions = entry["versions"]
-        if not isinstance(key, str) or not re.match(r"^[a-z0-9][a-z0-9-]{1,63}$", key):
+        if not isinstance(key, str) or not KEY_RE.fullmatch(key):
             problems.append(f"{where}.key is not an extension key")
         if versions is not None and (
             not isinstance(versions, list)
             or not versions
-            or not all(isinstance(v, str) and VERSION_RE.match(v) for v in versions)
+            or not all(isinstance(v, str) and VERSION_RE.fullmatch(v) for v in versions)
         ):
             problems.append(f"{where}.versions must be null or a non-empty list of x.y.z")
         problems += [
@@ -144,11 +144,19 @@ def parse_revoked(data: bytes) -> tuple[dict[str, list[dict[str, Any]]], list[st
     revoked_publishers: list[dict[str, Any]] = []
     for i, entry in enumerate(obj.get("publishers") or []):
         where = f"revoked.json publishers[{i}]"
-        if not isinstance(entry, dict) or set(entry) != {"publisher", "reason", "revoked_at"}:
-            problems.append(f"{where} must have exactly publisher, reason, revoked_at")
+        required = {"publisher", "reason", "revoked_at"}
+        if not isinstance(entry, dict) or not required <= set(entry) <= required | {"github_id"}:
+            problems.append(
+                f"{where} must have publisher, reason, revoked_at and optionally github_id"
+            )
             continue
-        if not isinstance(entry["publisher"], str) or not PUBLISHER_RE.match(entry["publisher"]):
+        login = entry["publisher"]
+        if not isinstance(login, str) or not PUBLISHER_RE.fullmatch(login):
             problems.append(f"{where}.publisher is not a lower-cased GitHub login")
+        if "github_id" in entry and (
+            type(entry["github_id"]) is not int or entry["github_id"] <= 0
+        ):
+            problems.append(f"{where}.github_id must be a positive integer")
         problems += [
             f"{where}: {p}"
             for p in free_text_problems(
@@ -171,3 +179,28 @@ def is_revoked(
         if entry["key"] == key and (entry["versions"] is None or version in entry["versions"]):
             return True
     return False
+
+
+def revoked_publisher_ids(repo_dir: Path, revocations: dict[str, list[dict[str, Any]]]) -> set[int]:
+    """Account ids of revoked publishers: the ``github_id`` an entry carries, and the one the
+    revoked login's publisher record on ``main`` holds. A revoked person who renames their
+    account or registers under a new login keeps the same id."""
+    ids: set[int] = set()
+    for entry in revocations["revoked_publishers"]:
+        if type(entry.get("github_id")) is int:
+            ids.add(entry["github_id"])
+        publisher, _ = load_publisher(repo_dir, entry["publisher"])
+        if publisher is not None:
+            ids.add(publisher.github_id)
+    return ids
+
+
+def index_revocations(revocations: dict[str, list[dict[str, Any]]]) -> dict[str, list]:
+    """The revocation lists as the index carries them (contract §3: no ``github_id``)."""
+    return {
+        "revoked": [dict(e) for e in revocations["revoked"]],
+        "revoked_publishers": [
+            {k: e[k] for k in ("publisher", "reason", "revoked_at")}
+            for e in revocations["revoked_publishers"]
+        ],
+    }

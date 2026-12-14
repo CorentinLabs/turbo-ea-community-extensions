@@ -1,30 +1,53 @@
 """Merge submission pull requests that passed every required check.
 
 Runs from the default branch's workflow definition with a write token. It never checks out,
-reads or runs a pull request's files: everything is re-derived from the API, nothing is
-taken from the event that woke it up. A pull request is merged only when
+reads or runs a pull request's files from disk: everything is re-derived from the API; the
+event that woke it up is at most a hint about which pull request to look at. A pull request
+is merged only when
 
 - it is open, not a draft, and targets ``main`` of this repository;
 - every changed path (old and new names) is inside the author's own paths, so it touches no
   workflow, tool, document or other account's folder;
-- the author's numeric id equals the ``github_id`` recorded on ``main`` (when recorded);
+- the author's numeric id equals the ``github_id`` recorded on ``main`` (when recorded), and
+  it does not replace a signing key ``main`` already records (key rotation is the owner's);
 - every required check succeeded **on the exact head commit**, as a check run of the GitHub
-  Actions app belonging to a ``pull_request`` workflow run of the expected workflow file in
-  this repository;
+  Actions app, in a ``pull_request`` workflow run of the expected workflow file of this
+  repository **for this pull request's own head repository and branch** (so a second pull
+  request opened on the same commit by someone else can neither block nor unblock it);
+- that workflow run started less than 24 hours ago and after the last change on ``main`` to
+  the tools, workflows, scanner rules or revocations (``STALE_PATHS``);
 
-and it is merged by squash with that head commit pinned, so a push after the checks ran
-makes the merge fail instead of riding along.
+and it is merged by squash with that head commit pinned (``sha``), a generated title and an
+empty message. Pinning the head keeps the result sound although the checks validated the
+merge of the head with ``main``: a push to the branch makes the merge fail, a change on
+``main`` to anything the checks depend on makes the results stale, and a change on ``main``
+to another author's folder cannot change what this pull request's own folder contains.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
-from community.github import GitHub, HttpError
-from community.limits import DEFAULT_BRANCH, MAX_PR_FILES, REQUIRED_CHECKS
+from community.github import GitHub, parse_time
+from community.limits import (
+    DEFAULT_BRANCH,
+    KEY_RE,
+    MAX_PR_FILES,
+    REQUIRED_CHECKS,
+    VERSION_RE,
+)
 from community.ownership import KIND_SUBMISSION, classify
-from community.records import parse_publisher
+from community.records import JSONProblemError, Publisher, loads_strict, parse_publisher
+
+#: A result older than this is not trusted (the rules or the world may have moved).
+MAX_RESULT_AGE = timedelta(hours=24)
+#: A change on ``main`` under any of these makes every earlier result stale.
+STALE_PATHS = ("tools", ".github", ".semgrep", "revoked.json")
+RERUN_ADVICE = "push a commit or close and reopen the pull request to run the checks again"
+MAX_TITLE_EXTENSIONS = 3
 
 
 @dataclass
@@ -36,46 +59,144 @@ class Verdict:
     title: str = ""
 
 
-def checks_problems(api: GitHub, repo: str, sha: str) -> list[str]:
-    runs = api.list_check_runs(repo, sha)
-    workflow_runs = {
-        w["check_suite_id"]: w
-        for w in api.list_workflow_runs(repo, sha)
-        if w.get("check_suite_id") is not None
-    }
+def stale_before(api: GitHub, repo: str) -> datetime | None:
+    """When ``main`` last changed anything the checks depend on."""
+    times = [api.last_commit_time(repo, DEFAULT_BRANCH, p) for p in STALE_PATHS]
+    known = [t for t in times if t is not None]
+    return max(known) if known else None
+
+
+def _own_runs(api: GitHub, repo: str, pr: dict[str, Any]) -> list[dict[str, Any]]:
+    head = pr.get("head") or {}
+    head_repo = ((head.get("repo") or {}).get("full_name")) or ""
+    branch, sha = str(head.get("ref") or ""), str(head.get("sha") or "")
+    if not head_repo or not branch:
+        return []
+    return [
+        w
+        for w in api.list_workflow_runs(repo, sha, branch)
+        if w.get("event") == "pull_request"
+        and w.get("head_sha") == sha
+        and (w.get("repository") or {}).get("full_name") == repo
+        and (w.get("head_repository") or {}).get("full_name") == head_repo
+        and w.get("head_branch") == branch
+    ]
+
+
+def checks_problems(
+    api: GitHub,
+    repo: str,
+    pr: dict[str, Any],
+    now: datetime,
+    stale_since: datetime | None,
+) -> list[str]:
+    sha = pr["head"]["sha"]
+    runs = _own_runs(api, repo, pr)
+    suite_runs: dict[int, list[dict[str, Any]]] = {}
     problems = []
     for name, workflow_path in REQUIRED_CHECKS.items():
-        candidates = [
-            r
-            for r in runs
-            if r.get("name") == name and (r.get("app") or {}).get("slug") == "github-actions"
-        ]
+        candidates = []
+        for w in runs:
+            if w.get("path") != workflow_path or w.get("check_suite_id") is None:
+                continue
+            suite = int(w["check_suite_id"])
+            if suite not in suite_runs:
+                suite_runs[suite] = api.list_suite_check_runs(repo, suite)
+            for r in suite_runs[suite]:
+                if (
+                    r.get("name") == name
+                    and (r.get("app") or {}).get("slug") == "github-actions"
+                    and r.get("head_sha") == sha
+                ):
+                    candidates.append((int(r.get("id", 0)), r, w))
         if not candidates:
-            problems.append(f"required check {name!r} has not run on {sha[:12]}")
+            problems.append(
+                f"required check {name!r} has not run for this pull request on {sha[:12]}"
+            )
             continue
-        latest = max(candidates, key=lambda r: int(r.get("id", 0)))
-        if latest.get("head_sha") != sha:
-            problems.append(f"check {name!r} ran on another commit")
-            continue
+        _, latest, run = max(candidates, key=lambda c: c[0])
         if latest.get("status") != "completed" or latest.get("conclusion") != "success":
             problems.append(f"check {name!r} is {latest.get('status')}/{latest.get('conclusion')}")
             continue
-        suite_id = (latest.get("check_suite") or {}).get("id")
-        run = workflow_runs.get(suite_id)
-        if run is None:
-            problems.append(f"check {name!r} does not belong to a workflow run of this repository")
-            continue
-        if (
-            run.get("path") != workflow_path
-            or run.get("event") != "pull_request"
-            or run.get("head_sha") != sha
-            or (run.get("repository") or {}).get("full_name") != repo
-        ):
-            problems.append(f"check {name!r} was not produced by {workflow_path} for this commit")
+        started_raw = run.get("run_started_at") or run.get("created_at")
+        started = parse_time(started_raw) if started_raw else None
+        if started is None or now - started > MAX_RESULT_AGE:
+            problems.append(f"check {name!r} is older than 24 hours; {RERUN_ADVICE}")
+        elif stale_since is not None and started < stale_since:
+            problems.append(
+                f"check {name!r} ran before the rules on main last changed; {RERUN_ADVICE}"
+            )
     return problems
 
 
-def evaluate(api: GitHub, repo: str, number: int, main_dir: Path) -> Verdict:
+def _head_json(api: GitHub, repo: str, path: str, sha: str) -> dict[str, Any] | None:
+    raw = api.get_file(repo, path, sha)
+    if raw is None:
+        return None
+    try:
+        data = loads_strict(raw, path)
+    except JSONProblemError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _key_rotation(
+    api: GitHub, repo: str, sha: str, login: str, recorded: Publisher | None
+) -> str | None:
+    """A reason when the pull request replaces a signing key ``main`` already records."""
+    if recorded is None or recorded.key is None:
+        return None
+    path = f"publishers/{login}.json"
+    raw = api.get_file(repo, path, sha)
+    if raw is None:
+        return f"{path} cannot be read at the head commit"
+    head, _ = parse_publisher(raw, login)
+    if head is None:
+        return f"{path} is invalid at the head commit"
+    if head.key != recorded.key:
+        return (
+            "it replaces the signing key recorded for this publisher; key rotation is "
+            "reviewed by the owner by hand"
+        )
+    return None
+
+
+def merge_title(
+    api: GitHub, repo: str, sha: str, login: str, names: set[str], number: int
+) -> tuple[str | None, str | None]:
+    """``(title, None)`` from validated values only (login, key, version, number), or
+    ``(None, reason)``. Nothing author-written (titles, descriptions) goes into it."""
+    parts = []
+    for name in sorted(names):
+        manifest = _head_json(api, repo, f"extensions/{login}/{name}/extension.json", sha)
+        if manifest is None:
+            return None, f"extensions/{login}/{name}/extension.json cannot be read"
+        key, version = manifest.get("key"), manifest.get("version")
+        if not (
+            isinstance(key, str)
+            and KEY_RE.fullmatch(key)
+            and isinstance(version, str)
+            and VERSION_RE.fullmatch(version)
+        ):
+            return None, f"extensions/{login}/{name}: key or version is not valid"
+        parts.append(f"{key} {version}")
+    if not parts:
+        return f"Publisher record for {login} (#{number})", None
+    shown = parts[:MAX_TITLE_EXTENSIONS]
+    more = len(parts) - len(shown)
+    listed = ", ".join(shown) + (f" and {more} more" if more else "")
+    return f"Submission from {login}: {listed} (#{number})", None
+
+
+def evaluate(
+    api: GitHub,
+    repo: str,
+    number: int,
+    main_dir: Path,
+    *,
+    now: datetime,
+    stale_since: datetime | None,
+) -> Verdict:
     pr = api.get_pull(repo, number)
     verdict = Verdict(number=number, eligible=False, head_sha=pr["head"]["sha"])
     reasons = verdict.reasons
@@ -99,35 +220,69 @@ def evaluate(api: GitHub, repo: str, number: int, main_dir: Path) -> Verdict:
         )
         reasons += c.problems
         return verdict
-    recorded = main_dir / "publishers" / f"{c.login}.json"
-    if recorded.is_file() and not recorded.is_symlink():
-        publisher, problems = parse_publisher(recorded.read_bytes(), c.login)
-        if publisher is None or publisher.github_id != author_id:
+    recorded_path = main_dir / "publishers" / f"{c.login}.json"
+    recorded: Publisher | None = None
+    if recorded_path.is_file() and not recorded_path.is_symlink():
+        recorded, _ = parse_publisher(recorded_path.read_bytes(), c.login)
+        if recorded is None or recorded.github_id != author_id:
             reasons.append("author id does not match the recorded publisher")
             return verdict
-    reasons += checks_problems(api, repo, verdict.head_sha)
+    if c.touches_publisher_file:
+        rotation = _key_rotation(api, repo, verdict.head_sha, c.login, recorded)
+        if rotation:
+            reasons.append(rotation)
+            return verdict
+    reasons += checks_problems(api, repo, pr, now, stale_since)
     if reasons:
+        return verdict
+    title, problem = merge_title(api, repo, verdict.head_sha, c.login, c.extension_names, number)
+    if title is None:
+        reasons.append(str(problem))
         return verdict
     again = api.get_pull(repo, number)
     if again["head"]["sha"] != verdict.head_sha:
         reasons.append("the head commit moved while checking")
         return verdict
-    names = ", ".join(sorted(c.extension_names)) or "publisher record"
-    verdict.title = f"Submission from {c.login}: {names} (#{number})"
+    verdict.title = title
     verdict.eligible = True
     return verdict
 
 
-def sweep(api: GitHub, repo: str, main_dir: Path, *, dry_run: bool = False) -> list[Verdict]:
+def sweep(
+    api: GitHub,
+    repo: str,
+    main_dir: Path,
+    *,
+    now: datetime,
+    head_sha: str | None = None,
+    dry_run: bool = False,
+) -> list[Verdict]:
+    """Evaluate open pull requests and merge the eligible ones.
+
+    ``head_sha`` (from a ``workflow_run`` event) narrows the sweep to the pull requests whose
+    head is that commit; it is only a hint, everything is still re-derived from the API. One
+    pull request whose evaluation fails never stops the others.
+    """
     verdicts = []
+    try:
+        stale_since = stale_before(api, repo)
+    except Exception as exc:  # noqa: BLE001 - without it nothing can be judged fresh
+        return [Verdict(number=0, eligible=False, reasons=[f"cannot read main's history: {exc}"])]
     for pr in api.list_open_pulls(repo):
-        verdict = evaluate(api, repo, int(pr["number"]), main_dir)
-        if verdict.eligible and not dry_run:
-            try:
-                api.merge_pull(repo, verdict.number, verdict.head_sha, verdict.title)
-            except HttpError as exc:
-                verdict.eligible = False
-                verdict.reasons.append(f"merge refused: {exc}")
+        if head_sha is not None and (pr.get("head") or {}).get("sha") != head_sha:
+            continue
+        number = int(pr["number"])
+        try:
+            verdict = evaluate(api, repo, number, main_dir, now=now, stale_since=stale_since)
+            if verdict.eligible and not dry_run:
+                try:
+                    api.merge_pull(repo, verdict.number, verdict.head_sha, verdict.title, "")
+                except Exception as exc:  # noqa: BLE001
+                    verdict.eligible = False
+                    verdict.reasons.append(f"merge refused: {exc}")
+        except Exception as exc:  # noqa: BLE001 - one pull request must not stop the sweep
+            verdict = Verdict(number=number, eligible=False)
+            verdict.reasons.append(f"evaluation failed: {type(exc).__name__}: {exc}")
         verdicts.append(verdict)
     return verdicts
 

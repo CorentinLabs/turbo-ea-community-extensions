@@ -1,6 +1,7 @@
 import base64
 import json
 
+import pytest
 from conftest import keypair
 
 from community.records import is_revoked, loads_strict, parse_publisher, parse_revoked
@@ -93,3 +94,62 @@ def test_bad_revocations_are_refused():
     assert parse_revoked(revoked(extensions=[bad_reason]))[1]
     bad_versions = dict(bad_reason, reason="ok", versions=[])
     assert parse_revoked(revoked(extensions=[bad_versions]))[1]
+
+
+# --- anchors: a trailing newline or control character never passes as a value ----------------
+
+
+@pytest.mark.parametrize("suffix", ["\n", "\r", "\x00", "‮"])
+def test_revocation_values_with_a_trailing_control_character_are_refused(suffix):
+    entry = {
+        "key": "community-m--x",
+        "versions": ["1.0.0"],
+        "reason": "Spam.",
+        "revoked_at": "2026-12-14T10:00:00Z",
+    }
+    for field_name in ("key", "revoked_at"):
+        bad = dict(entry, **{field_name: entry[field_name] + suffix})
+        assert parse_revoked(revoked(extensions=[bad]))[1], field_name
+    assert parse_revoked(revoked(extensions=[dict(entry, versions=["1.0.0" + suffix])]))[1]
+    publisher = {
+        "publisher": "mallory" + suffix,
+        "reason": "x.",
+        "revoked_at": "2026-12-14T10:00:00Z",
+    }
+    assert parse_revoked(revoked(publishers=[publisher]))[1]
+
+
+def test_a_key_and_a_version_revocation_both_hit():
+    data = revoked(
+        extensions=[
+            {
+                "key": "community-alice--bar",
+                "versions": None,
+                "reason": "Bad content.",
+                "revoked_at": "2026-12-14T10:00:00Z",
+            },
+            {
+                "key": "community-alice--foo",
+                "versions": ["1.0.0"],
+                "reason": "Bad content.",
+                "revoked_at": "2026-12-14T10:00:00Z",
+            },
+        ]
+    )
+    lists, problems = parse_revoked(data)
+    assert problems == []
+    assert is_revoked(lists, "community-alice--bar", "1.0.0", "alice")
+    assert is_revoked(lists, "community-alice--foo", "1.0.0", "alice")
+    assert not is_revoked(lists, "community-alice--foo", "1.0.1", "alice")
+
+
+@pytest.mark.parametrize("value", ["alice\n", "alice\r", " alice", "alice\x00"])
+def test_publisher_login_with_a_control_character_is_refused(value):
+    assert parse_publisher(pub(github_id=7, login=value, key=None), "alice")[1]
+
+
+def test_publisher_github_id_in_a_revocation_must_be_a_positive_int():
+    base = {"publisher": "mallory", "reason": "x.", "revoked_at": "2026-12-14T10:00:00Z"}
+    assert parse_revoked(revoked(publishers=[dict(base, github_id=404)]))[1] == []
+    for bad in (0, -1, True, "404", 1.5):
+        assert parse_revoked(revoked(publishers=[dict(base, github_id=bad)]))[1], bad

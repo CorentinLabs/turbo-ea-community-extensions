@@ -29,7 +29,7 @@ from community.archive import read_zip
 
 WHEEL_NAME_RE = re.compile(
     r"^(?P<dist>[A-Za-z0-9](?:[A-Za-z0-9._]*[A-Za-z0-9])?)-(?P<version>[A-Za-z0-9_.!+]+)"
-    r"(?:-(?P<build>\d[A-Za-z0-9_]*))?-py3-none-any\.whl$"
+    r"(?:-(?P<build>\d[A-Za-z0-9_]*))?-py3-none-any\.whl\Z"
 )
 NATIVE_SUFFIXES = (
     ".so",
@@ -49,7 +49,7 @@ NATIVE_SUFFIXES = (
 )
 OWN_DIST_INFO_FILES = {"METADATA", "WHEEL", "RECORD", "top_level.txt"}
 OWN_DIST_INFO_PREFIXES = ("licenses/", "LICENSE", "NOTICE", "AUTHORS", "COPYING")
-_REQ_LINE = re.compile(r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)==(?P<version>[A-Za-z0-9_.!+]+)$")
+_REQ_LINE = re.compile(r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)==(?P<version>[A-Za-z0-9_.!+]+)\Z")
 _HASH = re.compile(r"--hash=sha256:([0-9a-f]{64})")
 
 
@@ -80,7 +80,7 @@ def parse_requirements(text: str) -> tuple[list[Requirement], list[str]]:
         if not line:
             continue
         head, *rest = line.split()
-        m = _REQ_LINE.match(head)
+        m = _REQ_LINE.fullmatch(head)
         hashes = set(_HASH.findall(" ".join(rest)))
         others = [t for t in rest if not t.startswith("--hash=sha256:")]
         if not m or others:
@@ -151,7 +151,7 @@ def wheel_problems(
 ) -> tuple[str, list[str]]:
     """Return ``(kind, problems)`` where kind is ``own``, ``dependency`` or ``invalid``."""
     label = f"wheel {filename}"
-    m = WHEEL_NAME_RE.match(filename)
+    m = WHEEL_NAME_RE.fullmatch(filename)
     if not m:
         return "invalid", [f"{label}: only pure-Python '*-py3-none-any.whl' wheels are accepted"]
     dist = normalize_dist(m["dist"])

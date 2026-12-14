@@ -58,8 +58,13 @@ def world(tmp_path):
     return repo, dist, community
 
 
-def run(world, *, signing=True, public=None, now=NOW):
+def run(world, *, signing=True, public=None, now=NOW, budget=None, clock=None):
     repo, dist, (priv, pub) = world
+    extra = {}
+    if budget is not None:
+        extra["budget_seconds"] = budget
+    if clock is not None:
+        extra["clock"] = clock
     return publish(
         repo,
         dist,
@@ -67,6 +72,7 @@ def run(world, *, signing=True, public=None, now=NOW):
         signing_key=priv if signing else None,
         public_key=public,
         package_index=FakePyPI(),
+        **extra,
     )
 
 
@@ -225,7 +231,7 @@ def test_new_version_waits_and_previous_version_stays_listed(world):
     commit(world[0], NOW - timedelta(hours=1))
     result = run(world)
     assert index(world)["extensions"][0]["version"] == "1.0.0"
-    assert any("keeping published version 1.0.0" in n for n in result.notices)
+    assert any("1.1.0: waiting" in n for n in result.notices)
     run(world, now=NOW + H72)
     assert index(world)["extensions"][0]["version"] == "1.1.0"
 
@@ -253,17 +259,45 @@ def test_data_bundle_already_published_is_kept_without_the_secret(world):
     assert not result.changed and len(index(world)["extensions"]) == 1
 
 
-def test_same_version_with_changed_content_is_skipped_and_kept(world):
+def test_a_listed_version_is_immutable_and_never_revalidated(world, monkeypatch):
+    from community import publish as pub
+
     ext = add_data(world, NOW - H72 * 2)
     run(world)
     payload = json.loads((ext / "content/principles.json").read_text())
     payload["Principles"][0]["title"] = "Changed without a new version"
     (ext / "content/principles.json").write_text(json.dumps(payload))
     commit(world[0], NOW - H72)
-    before = index(world)["extensions"]
+    before = (world[1] / "index.json").read_bytes()
+
+    def never(*a, **k):
+        raise AssertionError("a listed version must not be validated again")
+
+    monkeypatch.setattr(pub, "validate_extension", never)
     result = run(world, now=NOW + timedelta(hours=1))
-    assert result.errors == [] and any("immutable" in e for e in result.skipped)
-    assert index(world)["extensions"] == before  # the published entry stays as it was
+    assert result.errors == [] and result.skipped == [] and not result.changed
+    assert (world[1] / "index.json").read_bytes() == before
+
+
+def test_unlisted_bundle_on_dist_must_match_the_whole_signed_manifest(world):
+    """A bundle an earlier run wrote but never listed is kept only if what this version
+    builds to has the same signed manifest, not merely the same files map."""
+    from community import publish as pub
+    from community.extension import validate_extension
+
+    ext = add_data(world, NOW - H72)
+    priv = world[2][0]
+    parsed, _ = validate_extension(ext, "alice", None)
+    target = world[1] / "bundles" / parsed.key / f"{parsed.key}-1.0.0.teax"
+    target.parent.mkdir(parents=True)
+    other = set_manifest(ext, description="Another description, same files.")
+    del other
+    parsed_other, _ = validate_extension(ext, "alice", None)
+    assert pub.pack_data_bundle(parsed_other, priv, target) == []
+    set_manifest(ext, description=parsed.manifest["description"])
+    result = run(world)
+    assert any("different signed manifest" in s for s in result.skipped)
+    assert index(world)["extensions"] == []
 
 
 def test_invalid_revoked_json_publishes_nothing(world):
@@ -325,7 +359,9 @@ def test_validation_crash_in_one_extension_is_a_skip(world, monkeypatch):
     monkeypatch.setattr(pub, "validate_extension", flaky)
     result = run(world)
     assert result.errors == []
-    assert any("extensions/carol/other" in s for s in result.skipped)
+    assert any(
+        "community-carol--other" in s and "could not be checked" in s for s in result.skipped
+    )
     assert [e["key"] for e in index(world)["extensions"]] == ["community-alice--cloud-principles"]
 
 
@@ -334,7 +370,9 @@ def test_unreadable_history_fails_the_run_and_writes_nothing(world):
     shutil.rmtree(world[0] / ".git")
     result = run(world)
     assert any("history" in e for e in result.errors) and not result.changed
-    assert list(world[1].iterdir()) == []
+    # Phase 1 needs no history: it may write the (empty) revocation index; nothing else.
+    assert [p.name for p in world[1].iterdir()] in ([], ["index.json"])
+    assert not list(world[1].rglob("*.teax"))
 
 
 def test_invalid_revocations_leave_the_previous_index_untouched(world):
@@ -353,15 +391,17 @@ def test_index_never_points_at_a_bundle_that_is_not_on_disk(world, monkeypatch):
 
     add_data(world, NOW - H72)
 
-    def write_nothing(path, data):
+    real = pub.write_atomic
+
+    def lose_bundles(path, data):
         if path.name != "index.json":
             return  # the bundle "write" silently loses the file
-        raise AssertionError("index.json must not be written")
+        real(path, data)
 
-    monkeypatch.setattr(pub, "write_atomic", write_nothing)
+    monkeypatch.setattr(pub, "write_atomic", lose_bundles)
     result = run(world)
     assert any("not on disk" in e for e in result.errors)
-    assert not (world[1] / "index.json").exists()
+    assert index(world)["extensions"] == []  # only phase 1's empty index was written
 
 
 def test_writes_are_atomic_and_leave_no_temporary_files(world, monkeypatch):
@@ -435,3 +475,129 @@ def test_cli_exit_code_and_changed_flag(world, tmp_path, monkeypatch, capsys):
     commit(world[0], NOW)
     assert cli_publish(world, flag) == 1 and flag.read_text() == "false"
     assert "::error::" in capsys.readouterr().out
+
+
+# --- not stallable: phase 1 always gets out; phase 2 is bounded -----------------------------
+
+
+def revoke(repo, extensions=(), publishers=()):
+    (repo / "revoked.json").write_text(
+        json.dumps({"extensions": list(extensions), "publishers": list(publishers)})
+    )
+    commit(repo, NOW - timedelta(minutes=5))
+
+
+def rev(key, versions=None):
+    return {
+        "key": key,
+        "versions": versions,
+        "reason": "Bad.",
+        "revoked_at": "2026-12-14T10:00:00Z",
+    }
+
+
+def test_revocations_only_phase_validates_nothing_and_removes_the_entry(world, monkeypatch):
+    from community import publish as pub
+
+    add_data(world, NOW - H72 * 2)
+    run(world)
+    add_data(world, NOW - H72, login="carol", uid=303, name="other")  # a new candidate
+    revoke(world[0], [rev("community-alice--cloud-principles")])
+
+    def never(*a, **k):
+        raise AssertionError("phase 1 never validates")
+
+    monkeypatch.setattr(pub, "validate_extension", never)
+    monkeypatch.setattr(pub, "last_change", never)
+    repo, dist, (priv, _pub) = world
+    result = publish(
+        repo,
+        dist,
+        NOW,
+        signing_key=None,
+        public_key=None,
+        package_index=None,
+        revocations_only=True,
+    )
+    assert result.errors == [] and result.changed
+    idx = index(world)
+    assert idx["extensions"] == []
+    assert [r["key"] for r in idx["revoked"]] == ["community-alice--cloud-principles"]
+
+
+def test_revocation_is_written_even_when_no_candidate_can_be_processed(world):
+    add_data(world, NOW - H72 * 2)
+    run(world)
+    add_data(world, NOW - H72, login="carol", uid=303, name="other")
+    revoke(world[0], [rev("community-alice--cloud-principles", ["1.0.0"])])
+    result = run(world, budget=0)  # no time at all for new versions
+    assert any("time budget spent" in n for n in result.notices)
+    assert index(world)["extensions"] == [] and index(world)["revoked"]
+
+
+def test_budget_takes_oldest_first_and_defers_the_rest(world):
+    add_data(world, NOW - H72 * 3, login="alice", uid=101, name="first")
+    ext = add_data(world, NOW - H72 * 2, login="bob", uid=202, name="second")
+    set_manifest(ext, name="Second principles")
+    commit(world[0], NOW - H72 * 2)
+    ticks = iter([0, 0, 1000, 1000, 1000])
+    result = run(world, budget=10, clock=lambda: next(ticks))
+    assert [e["key"] for e in index(world)["extensions"]] == ["community-alice--first"]
+    assert any(
+        "1 new version(s) wait" in n and "community-bob--second" in n for n in result.notices
+    )
+
+
+def test_revoked_publisher_and_key_are_skipped_before_validation(world, monkeypatch):
+    from community import publish as pub
+
+    add_data(world, NOW - H72, login="alice", uid=101)
+    add_data(world, NOW - H72, login="mallory", uid=404, name="spam")
+    revoke(
+        world[0],
+        [rev("community-alice--cloud-principles")],
+        [{"publisher": "mallory", "reason": "Spam.", "revoked_at": "2026-12-14T10:00:00Z"}],
+    )
+    seen = []
+    real = pub.validate_extension
+
+    def spy(path, login, *a, **k):
+        seen.append(login)
+        return real(path, login, *a, **k)
+
+    monkeypatch.setattr(pub, "validate_extension", spy)
+    run(world)
+    assert seen == [] and index(world)["extensions"] == []
+
+
+def test_publisher_record_of_a_revoked_account_under_a_new_login_is_skipped(world):
+    add_data(world, NOW - H72, login="mallory2", uid=404, name="spam")
+    revoke(
+        world[0],
+        publishers=[
+            {
+                "publisher": "mallory",
+                "github_id": 404,
+                "reason": "Spam.",
+                "revoked_at": "2026-12-14T10:00:00Z",
+            }
+        ],
+    )
+    run(world)
+    idx = index(world)
+    assert idx["extensions"] == []
+    assert idx["revoked_publishers"] == [
+        {"publisher": "mallory", "reason": "Spam.", "revoked_at": "2026-12-14T10:00:00Z"}
+    ]  # the index keeps the contract's shape: no github_id
+
+
+def test_full_index_keeps_listed_entries_and_refuses_new_ones_loudly(world, monkeypatch):
+    from community import publish as pub
+
+    add_data(world, NOW - H72 * 2, login="zed", uid=909, name="zzz")
+    run(world)
+    monkeypatch.setattr(pub, "MAX_INDEX_ENTRIES", 1)
+    add_data(world, NOW - H72, login="alice", uid=101, name="aaa")  # sorts before zzz
+    result = run(world)
+    assert [e["key"] for e in index(world)["extensions"]] == ["community-zed--zzz"]
+    assert any("index is full" in s for s in result.skipped)

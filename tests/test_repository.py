@@ -120,3 +120,59 @@ def test_dependabot_covers_pip_and_actions():
     text = (ROOT / ".github" / "dependabot.yml").read_text()
     assert 'package-ecosystem: "pip"' in text or "package-ecosystem: pip" in text
     assert "github-actions" in text
+
+
+def steps(text):
+    """Map step name -> its lines, for every named step in a workflow."""
+    out, current = {}, None
+    for line in text.splitlines():
+        if m := re.match(r"^      - name: (.+)$", line):
+            current = m.group(1)
+            out[current] = []
+        elif re.match(r"^      - ", line):
+            current = None
+        elif current:
+            out[current].append(line)
+    return out
+
+
+def test_publish_gives_the_secret_to_the_build_step_only_and_pushes_revocations_first():
+    text = (ROOT / ".github" / "workflows" / "publish.yml").read_text()
+    found = steps(text)
+    names = list(found)
+    order = ["Apply revocations", "Push revocations to dist", "Build new versions"]
+    assert [n for n in names if n in order] == order
+    assert names.index("Push new versions to dist") > names.index("Build new versions")
+    for name, lines in found.items():
+        body = "\n".join(lines)
+        assert ("secrets." in body) == (name == "Build new versions"), name
+        if name.startswith("Push"):
+            assert not re.search(r"^        if:", body, re.M), name
+    assert "--revocations-only" in "\n".join(found["Apply revocations"])
+
+
+def test_validate_checks_the_merge_with_validators_from_main_now():
+    text = (ROOT / ".github" / "workflows" / "validate.yml").read_text()
+    assert "types: [opened, synchronize, reopened, ready_for_review]" in text
+    for job, lines in jobs(text).items():
+        body = "\n".join(lines)
+        assert "ref: refs/heads/main" in body, job
+        assert body.count("fetch-depth: 0") == 2, job
+        assert 'merge-pr.sh trusted pr "$HEAD_SHA" merged' in body, job
+    assert "--pr merged" in text and 'dir="merged/extensions/$login"' in text
+
+
+def test_automerge_installs_nothing():
+    text = (ROOT / ".github" / "workflows" / "automerge.yml").read_text()
+    code = re.sub(r"#.*", "", text)
+    assert "setup-python" not in code and "pip install" not in code
+    assert "python3 -P -m community.cli automerge" in code
+
+
+def test_codeowners_owns_everything_but_the_submission_folders():
+    lines = [
+        line.split()
+        for line in (ROOT / ".github" / "CODEOWNERS").read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    assert lines == [["*", "@vincentmakes"], ["/extensions/"], ["/publishers/"]]

@@ -1,10 +1,14 @@
 # Build index.json and the bundles, and push them to the `dist` branch.
 #
 # Runs on `main` only, in the protected environment `publish` (restricted to `main`), which
-# holds the secret COMMUNITY_SIGNING_KEY. The secret is passed to the one step that needs it;
-# the publisher reads it from the environment, removes it from there, and hands it to teax in
-# memory to sign data bundles. Without the secret the job still publishes author-signed
-# entries and the revocation lists, and says that it skipped data bundles.
+# holds the secret COMMUNITY_SIGNING_KEY. Two phases, each pushed on its own:
+#   1. "Apply revocations": revocations and removals only, no secret, no validation, no
+#      network; pushed at once, so nothing a submission does can delay a revocation.
+#   2. "Build new versions": the one step that gets the secret. Listed versions are kept as
+#      they are; new ones are validated and built oldest first within a 15-minute budget.
+# The publisher reads the secret from the environment, removes it from there, and hands it
+# to teax in memory to sign data bundles. Without the secret the job still publishes
+# author-signed entries and the revocation lists, and says that it skipped data bundles.
 name: Publish index
 
 on:
@@ -47,7 +51,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash src/tools/scanners/dist-branch.sh checkout src dist
-      - name: Build the index and bundles
+      # Phase 1: revocations and removals only. No signing key, no validation, no network;
+      # pushed at once, so a revocation gets out even if phase 2 later fails or is cut off.
+      - name: Apply revocations
+        env:
+          PYTHONPATH: src/tools
+        run: >-
+          python -P -m community.cli publish --repo src --dist dist --revocations-only
+          --changed-flag "$RUNNER_TEMP/changed-revocations"
+      # Runs only when the previous step succeeded (no `if:`), and only pushes a change.
+      - name: Push revocations to dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLAG: ${{ runner.temp }}/changed-revocations
+        run: |
+          if [ "$(cat "$FLAG" 2>/dev/null)" != "true" ]; then
+            echo "No revocation or removal: nothing to push."
+            exit 0
+          fi
+          bash src/tools/scanners/dist-branch.sh push src dist
+      # Phase 2: new versions, oldest first, within a 15-minute budget (BUDGET_SECONDS).
+      - name: Build new versions
         env:
           COMMUNITY_SIGNING_KEY: ${{ secrets.COMMUNITY_SIGNING_KEY }}
           PYTHONPATH: src/tools
@@ -55,12 +79,13 @@ jobs:
           python -P -m community.cli publish --repo src --dist dist
           --changed-flag "$RUNNER_TEMP/changed"
       # Runs only when the build step succeeded (no `if:`): a run that failed outside one
-      # extension wrote nothing and pushes nothing. Skipped extensions do not fail the build.
-      - name: Push to dist
+      # extension wrote nothing more and pushes nothing. Skipped extensions do not fail it.
+      - name: Push new versions to dist
         env:
           GH_TOKEN: ${{ github.token }}
+          FLAG: ${{ runner.temp }}/changed
         run: |
-          if [ "$(cat "$RUNNER_TEMP/changed" 2>/dev/null)" != "true" ]; then
+          if [ "$(cat "$FLAG" 2>/dev/null)" != "true" ]; then
             echo "The index did not change: nothing to push."
             exit 0
           fi

@@ -30,7 +30,21 @@ None of it is done by the workflows; until it is done, the automation is not saf
      with "Require actions to be pinned to a full-length commit SHA" on, and allow exactly:
      `actions/checkout@*`, `actions/setup-python@*`, `github/codeql-action/*`.
    - Fork pull request workflows from outside collaborators: **Require approval for
-     first-time contributors who are new to GitHub**.
+     first-time contributors who are new to GitHub**, so the library runs without your
+     approval wherever possible. What it does: the workflow runs of a pull request from a
+     recently created GitHub account that has never contributed here wait until you click
+     "Approve and run"; until then no required check exists, so the auto-merge job leaves
+     the pull request open. It is a speed bump against freshly made throwaway accounts using
+     the runners (spam, mining). What it does **not** do: it is not a security boundary. The
+     `pull_request` workflows get a read-only token and no secret whether or not a run was
+     approved; an account older than GitHub's "new" threshold, or one that has had a
+     contribution merged here, is never held; and approving a run is not approving the pull
+     request (the rule checks and, for owned paths, your code-owner review still decide
+     whether it merges). Submissions are refused anyway from accounts younger than 30 days.
+     The stricter alternative is **Require approval for first-time contributors**: the runs
+     of every account that has not yet had a contribution merged here wait for you, which
+     gives you a first look at every new author, at the cost that every new author's first
+     submission sits until you click.
    - Workflow permissions: **Read repository contents and packages permissions**;
      "Allow GitHub Actions to create and approve pull requests" **off**.
    - Fork pull request workflows in private repositories: leave off.
@@ -43,21 +57,33 @@ None of it is done by the workflows; until it is done, the automation is not saf
 5. **Make the repository public** (Settings → General → Danger zone). Submissions need forks,
    and the index is read from the public `dist` branch.
 6. **Labels**: create a label `report` (the issue form applies it).
-7. **Collaborators**: nobody but the owner has write access. The ruleset below has no
-   required review, so anybody with write access could merge to `main` by hand.
+7. **Collaborators**: nobody but the owner has write access. Required approvals are 0 for
+   submission paths, so anybody with write access could merge a submission by hand.
 
 ## 2. Ruleset on `main`
 
 Settings → Rules → Rulesets → New branch ruleset, **Active**, target: the default branch.
-Bypass list: empty (the owner too goes through pull requests; the owner may add themself as
-"bypass: pull requests only" only for emergency revocations — see §4).
+Bypass list: the owner (Repository admin role), mode **For pull requests only**. Nobody can
+push to `main` directly, the owner included; the owner can merge a pull request that a
+required check or the code-owner review still blocks (an emergency revocation, a fix to a
+broken check). The auto-merge job never bypasses: it merges with the workflow token, which is
+not on the list.
 
 - Restrict deletions: **on**.
 - Block force pushes: **on**.
 - Require linear history: **on**.
-- Require a pull request before merging: **on**, required approvals **0**, allowed merge
-  methods: **Squash** only. (Also untick merge commits and rebase merging under Settings →
-  General → Pull Requests, and turn off "Allow auto-merge" there; the bot merges by itself.)
+- Require a pull request before merging: **on**, required approvals **0**,
+  **Require review from Code Owners: on**, "Dismiss stale pull request approvals when new
+  commits are pushed" **on**, "Require approval of the most recent reviewable push" **on**,
+  allowed merge methods: **Squash** only. With `.github/CODEOWNERS`, every path except
+  `/extensions/` and `/publishers/` is owned by you: a pull request that changes a workflow,
+  a tool, a rule, `revoked.json` or a document cannot merge until you approve it, while a
+  pure submission needs no review and the auto-merge job can merge it.
+- Settings → General → Pull Requests: untick merge commits and rebase merging, turn off
+  "Allow auto-merge" (the bot merges by itself), and set **Default commit message** for
+  squash merges to **Pull request title**. The auto-merge job sends its own title and an
+  empty body anyway; this keeps a hand merge from copying an author's commit messages or
+  pull request description into `main`'s history.
 - Require status checks to pass: **on**, "Require branches to be up to date" **off**,
   source **GitHub Actions** for each, exactly these names:
 
@@ -79,8 +105,9 @@ Bypass list: empty (the owner too goes through pull requests; the owner may add 
 
 ## 3. Ruleset on `dist`
 
-A second branch ruleset, target `dist` (create it after the first publish run, or include it
-by name): restrict deletions **on**, block force pushes **on**, bypass list empty. The
+A second branch ruleset, target `dist` by name (**create it before the first publish run**; a
+ruleset can name a branch that does not exist yet): restrict deletions **on**, block force
+pushes **on**, bypass list empty. Without it, the first run creates an unprotected branch. The
 publisher only ever adds commits, so it never needs either. Turbo EA instances read the index
 from `https://raw.githubusercontent.com/vincentmakes/turbo-ea-community-extensions/dist/index.json`.
 
@@ -106,18 +133,25 @@ from `https://raw.githubusercontent.com/vincentmakes/turbo-ea-community-extensio
        "revoked_at": "2026-12-14T10:00:00Z"}
     ],
     "publishers": [
-      {"publisher": "mallory", "reason": "Spam.", "revoked_at": "2026-12-14T10:00:00Z"}
+      {"publisher": "mallory", "github_id": 9876543, "reason": "Spam.",
+       "revoked_at": "2026-12-14T10:00:00Z"}
     ]
   }
   ```
 
-  `"versions": null` revokes every version. Every field is required; an invalid file stops
+  `"versions": null` revokes every version. In a publisher entry, `github_id` is optional
+  (a positive integer, the account id from `https://api.github.com/users/<login>`); every
+  other field is required. An invalid file stops
   the publisher and every submission until it is fixed (fail closed). The bundle files stay
   on `dist` (they are never rewritten); only the index stops pointing to them.
-- **Block a publisher**: add them to `publishers` (this removes every listing of theirs from
-  the index and refuses their submissions; the extension folders keep the recorded
-  `github_id`, so a new account under that login cannot update them either) and block the
-  account (Settings → Moderation options → Blocked users) so they cannot open pull requests
+- **Block a publisher**: add them to `publishers`. This removes every listing of theirs from
+  the index and refuses their submissions. The ban binds the account, not only the login:
+  a submission whose author id equals the `github_id` in their `publishers/<login>.json`, or
+  the `github_id` you put in the revocation entry, is refused, and publish skips any
+  publisher record carrying that id, so renaming the account does not get round it. Put
+  `github_id` in the entry when the account never had a publisher record (or you plan to
+  delete it). The extension folders keep the recorded `github_id`, so a new account under
+  the old login cannot update them either. Also block the account (Settings → Moderation options → Blocked users) so they cannot open pull requests
   or issues.
 - **Compromised community key**: generate a new key (§1.1) with a new key id. Core has no
   revocation list for key ids; the fix is a core release whose `DEFAULT_COMMUNITY_PUBLIC_KEYS`
@@ -133,8 +167,22 @@ from `https://raw.githubusercontent.com/vincentmakes/turbo-ea-community-extensio
 
 ## 5. Checking it
 
-- Open a test pull request from a second account that changes a workflow: Submission rules
-  must fail and the auto-merge job must report it as not eligible.
+- **A test pull request touching `tools/` from a second account** (a fork, with an edit to
+  any file under `tools/`, for example a comment in `tools/community/limits.py`). What you
+  should see:
+  - if the account is new to GitHub, the runs wait for "Approve and run"; approve them;
+  - **Submission rules** fails with "touches files outside extensions/<login>/ and
+    publishers/<login>.json";
+  - the auto-merge run's summary lists it as "left open";
+  - the merge box says a code-owner review is required and lists you as the code owner of
+    the changed file; as the owner you also see the bypass option to merge without waiting
+    for requirements (do not use it here); the second account has no merge button at all.
+  If the merge box does not ask for your review, "Require review from Code Owners" is off or
+  `.github/CODEOWNERS` has an error (GitHub shows CODEOWNERS errors when you open the file).
+  Close it without merging.
+- A test submission from the same account (a `publishers/<login>.json` and a data extension
+  under `extensions/<login>/`): every required check passes, no review is requested, and the
+  auto-merge job merges it with the title "Submission from <login>: …".
 - Run "Publish index" by hand once the key is in place: the summary must not show the
   "skipped data bundles" notice.
 - Scorecard runs weekly and does not gate; read its results under Security → Code scanning.

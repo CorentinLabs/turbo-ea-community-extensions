@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "vendor": "Your organisation",
   "description": "The smallest self-built extension: one card field, one page, one API route.",
-  "logo": "logo.svg",
+  "logo": "logo.png",
   "core": {
     "min": "2.244.0"
   },

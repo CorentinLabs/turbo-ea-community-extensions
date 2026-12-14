@@ -11,6 +11,7 @@ from pathlib import Path
 
 from community import automerge, publish, sarif, validate_pr
 from community.github import HttpGitHub, HttpPyPI
+from community.output import command, md
 
 TOOLS_DIR = Path(__file__).resolve().parent.parent
 
@@ -21,10 +22,6 @@ def _summary(text: str) -> None:
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(text)
     print(text)
-
-
-def _escape(message: str) -> str:
-    return message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
 def cmd_validate_pr(args: argparse.Namespace) -> int:
@@ -38,16 +35,35 @@ def cmd_validate_pr(args: argparse.Namespace) -> int:
         datetime.now(UTC),
     )
     for problem in report.problems:
-        print(f"::error::{_escape(problem)}")
+        print(command("error", problem))
+    for note in report.notes:
+        print(command("notice", note))
+    ok = report.ok
+    # Everything in the report may carry author text: escape it for the Markdown summary.
+    report.problems = [md(p) for p in report.problems]
+    report.notes = [md(n) for n in report.notes]
+    report.extensions = [md(e) for e in report.extensions]
     _summary(validate_pr.render(report))
-    return 0 if report.ok else 1
+    return 0 if ok else 1
 
 
 def cmd_automerge(args: argparse.Namespace) -> int:
     repo = os.environ["GITHUB_REPOSITORY"]
-    verdicts = automerge.sweep(HttpGitHub(), repo, Path(args.main), dry_run=args.dry_run)
-    lines = automerge.describe(verdicts) or ["no open pull requests"]
-    _summary("## Auto-merge\n\n" + "\n".join(f"- {line}" for line in lines) + "\n")
+    head_sha = args.head_sha or None
+    if head_sha is not None and not (
+        len(head_sha) == 40 and set(head_sha) <= set("0123456789abcdef")
+    ):
+        head_sha = None  # only a hint: a malformed one means a full sweep
+    verdicts = automerge.sweep(
+        HttpGitHub(),
+        repo,
+        Path(args.main),
+        now=datetime.now(UTC),
+        head_sha=head_sha,
+        dry_run=args.dry_run,
+    )
+    lines = automerge.describe(verdicts) or ["no matching open pull requests"]
+    _summary("## Auto-merge\n\n" + "\n".join(f"- {md(line)}" for line in lines) + "\n")
     return 0
 
 
@@ -61,28 +77,30 @@ def cmd_publish(args: argparse.Namespace) -> int:
         signing_key=signing_key,
         public_key=public_key,
         package_index=HttpPyPI(),
+        revocations_only=args.revocations_only,
     )
     del signing_key
     for notice in result.notices:
-        print(f"::notice::{_escape(notice)}")
+        print(command("notice", notice))
     for skipped in result.skipped:
-        print(f"::warning::skipped: {_escape(skipped)}")
+        print(command("warning", f"skipped: {skipped}"))
     for error in result.errors:
-        print(f"::error::{_escape(error)}")
+        print(command("error", error))
     if result.errors:
         _summary(
             "## Publish\n\nFailed; nothing was written or pushed.\n\n"
-            + "".join(f"- {e}\n" for e in result.errors)
+            + "".join(f"- {md(e)}\n" for e in result.errors)
         )
     else:
         count = len(result.index.get("extensions") or [])
+        phase = "Revocations" if args.revocations_only else "Publish"
         lines = [
-            f"## Publish\n\n{count} listing(s) in the index; index "
+            f"## {phase}\n\n{count} listing(s) in the index; index "
             f"{'changed' if result.changed else 'unchanged'}.\n"
         ]
         if result.skipped:
             lines.append("\n### Skipped (the others were published)\n\n")
-            lines += [f"- {s}\n" for s in result.skipped]
+            lines += [f"- {md(s)}\n" for s in result.skipped]
         _summary("".join(lines))
     if args.changed_flag:
         # Read by the push step of publish.yml: no push unless this run changed dist.
@@ -94,7 +112,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
 def cmd_sarif_gate(args: argparse.Namespace) -> int:
     failures = sarif.gate([Path(p) for p in args.paths])
     for f in failures:
-        print(f"::error::{_escape(f)}")
+        print(command("error", f))
     print(f"{len(failures)} result(s) at or above the gate")
     return 1 if failures else 0
 
@@ -103,16 +121,22 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="community")
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("validate-pr")
-    p.add_argument("--trusted", required=True, help="checkout of the base revision")
-    p.add_argument("--pr", required=True, help="checkout of the pull request head (data only)")
+    p.add_argument("--trusted", required=True, help="checkout of main (the validators)")
+    p.add_argument("--pr", required=True, help="merge of main and the pull request (data only)")
     p.add_argument("--event", required=True)
     p = sub.add_parser("automerge")
     p.add_argument("--main", required=True, help="checkout of main")
+    p.add_argument("--head-sha", help="workflow_run hint: only pull requests at this head")
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("publish")
     p.add_argument("--repo", required=True, help="checkout of main with full history")
     p.add_argument("--dist", required=True, help="worktree of the dist branch")
     p.add_argument("--changed-flag", help="write true/false here")
+    p.add_argument(
+        "--revocations-only",
+        action="store_true",
+        help="phase 1 only: apply revocations and removals, build nothing",
+    )
     p = sub.add_parser("sarif-gate")
     p.add_argument("paths", nargs="+")
     args = parser.parse_args(argv)

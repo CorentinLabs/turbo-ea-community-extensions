@@ -45,10 +45,17 @@ EXTENSION_LOCAL_PUBLIC_KEYS=alice=<alice's base64 public key>
 A named entry like this verifies `local-alice--…` bundles and nothing else. Adding it means
 trusting that publisher's code with the whole instance: backend code runs inside the Turbo EA
 backend process, UI code runs in every user's browser session. If the publisher later changes
-their key, Turbo EA reports a key mismatch and installs nothing until the operator updates
-the entry. The repository's checks (signature, bundle equals the committed source, scanners)
+their key (see below), Turbo EA reports a key mismatch and installs nothing until the
+operator updates the entry. The repository's checks (signature, bundle equals the committed source, scanners)
 make sure that what you install is what is published here, readable, and free of the issues
-the scanners know about; they do not make the code trustworthy.
+the scanners know about; they do not make the code trustworthy. Third-party Python packages
+an author-signed bundle ships (at most 20) are only proven identical to the files PyPI
+serves for the pinned versions and hashes, and checked against known vulnerabilities;
+**their code is not scanned**.
+
+A publisher who replaces their key does so through a pull request the owner reviews by hand;
+until you update your `EXTENSION_LOCAL_PUBLIC_KEYS` entry, your instance reports a key
+mismatch for their new versions.
 
 ## Installing an extension (administrators)
 

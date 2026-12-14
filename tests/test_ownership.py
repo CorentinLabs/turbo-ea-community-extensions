@@ -58,3 +58,20 @@ def test_login_that_cannot_be_a_publisher_is_refused():
     c = classify([f("extensions/dependabot[bot]/x/a.json")], "dependabot[bot]")
     assert c.kind == KIND_REFUSED
     assert classify([f("extensions/a--b/x/a.json")], "a--b").kind == KIND_REFUSED
+
+
+def test_paths_with_control_characters_are_never_a_submission():
+    for bad in (
+        "extensions/alice/foo\n/extension.json",
+        "extensions/alice/foo/extension.json\n",
+        "extensions/alice/foo/‮evil.json",
+        "publishers/alice.json\x00",
+    ):
+        c = classify([f(bad)], "alice")
+        assert c.kind == KIND_REFUSED, repr(bad)
+        c = classify([f("extensions/alice/ok/extension.json"), f(bad)], "alice")
+        assert c.kind == KIND_REFUSED, repr(bad)
+
+
+def test_folder_name_outside_the_name_rules_is_refused():
+    assert classify([f("extensions/alice/X/extension.json")], "alice").kind == KIND_REFUSED

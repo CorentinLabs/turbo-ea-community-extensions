@@ -3,8 +3,9 @@
 # Trigger choice: `workflow_run` (after each required workflow finishes), plus a schedule as a
 # safety net. Both run THIS file from the default branch with a write token, and neither
 # checks out a pull request: the job reads `main` (for the recorded publisher ids) and asks
-# the API for everything else. Nothing from the triggering event is used, not even the head
-# SHA, so a fork cannot steer it. `pull_request_target` was not chosen: it fires when a pull
+# the API for everything else. From a `workflow_run` event only the head SHA is used, as a
+# hint of which pull request(s) to evaluate; eligibility is still re-derived from the API, so
+# a fork cannot steer it. The schedule and manual runs sweep every open pull request. `pull_request_target` was not chosen: it fires when a pull
 # request is opened or pushed, before any check has run, so it would have to poll, and it is
 # the trigger most often misused to run fork code with secrets.
 #
@@ -45,12 +46,11 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-      # No dependency is installed: the auto-merge code uses the standard library only.
+      # No setup-python and no dependency: the auto-merge code uses the standard library only
+      # and runs on the runner image's python3 (3.11 or newer).
       - name: Merge eligible pull requests
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PYTHONPATH: tools
-        run: python -P -m community.cli automerge --main .
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: python3 -P -m community.cli automerge --main . --head-sha "$HEAD_SHA"

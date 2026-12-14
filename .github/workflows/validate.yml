@@ -1,15 +1,22 @@
 # Validate a pull request against the library's rules.
 #
 # Runs on `pull_request` (never `pull_request_target`): the token is read-only, no secret is
-# available, and a pull request from a fork gets exactly the same treatment. The validators
-# come from the BASE revision (`trusted/`); the pull request's files are checked out beside
-# them (`pr/`) and only ever read as data. Nothing in `pr/` is imported, installed, built or
-# executed.
+# available, and a pull request from a fork gets exactly the same treatment.
+#
+# The validators come from `main` as it is when the job runs (`trusted/`), not from the
+# pull request's recorded base: a re-run after a rule change uses the new rules. What is
+# checked is the MERGE RESULT of that `main` and the pull request (`merged/`), built by
+# tools/scanners/merge-pr.sh, so listing counts, the publisher record and the signing key are
+# read as they will be after the merge. Nothing in `pr/` or `merged/` is imported, installed,
+# built or executed. Check runs still attach to the pull request's head commit; auto-merge
+# pins that commit and refuses results older than 24 hours or older than the last change to
+# the tools, workflows, scanner rules or revocations on `main`.
 name: Validate submission
 
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions: {}
 
@@ -26,18 +33,24 @@ jobs:
       contents: read
       pull-requests: read # the pull request's file list, and the author's other pull requests
     steps:
-      - name: Check out the validators (base revision)
+      - name: Check out the validators (main, now)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: refs/heads/main
           path: trusted
+          fetch-depth: 0
           persist-credentials: false
       - name: Check out the pull request's files (read as data only)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           path: pr
+          fetch-depth: 0
           persist-credentials: false
+      - name: Merge the pull request into main (as data)
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash trusted/tools/scanners/merge-pr.sh trusted pr "$HEAD_SHA" merged
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
@@ -49,7 +62,7 @@ jobs:
           PYTHONPATH: trusted/tools
         run: >-
           python -P -m community.cli validate-pr
-          --trusted trusted --pr pr --event "$GITHUB_EVENT_PATH"
+          --trusted trusted --pr merged --event "$GITHUB_EVENT_PATH"
 
   scanners:
     name: Submission scanners
@@ -61,18 +74,24 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Check out the scanners' configuration (base revision)
+      - name: Check out the scanners' configuration (main, now)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: refs/heads/main
           path: trusted
+          fetch-depth: 0
           persist-credentials: false
       - name: Check out the pull request's files (read as data only)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           path: pr
+          fetch-depth: 0
           persist-credentials: false
+      - name: Merge the pull request into main (as data)
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash trusted/tools/scanners/merge-pr.sh trusted pr "$HEAD_SHA" merged
       - name: Find the submission folder
         id: target
         env:
@@ -80,8 +99,8 @@ jobs:
         run: |
           login="$(printf '%s' "$AUTHOR" | tr '[:upper:]' '[:lower:]')"
           dir=""
-          if [[ "$login" =~ ^[a-z0-9-]{1,39}$ ]] && [ -d "pr/extensions/$login" ]; then
-            dir="pr/extensions/$login"
+          if [[ "$login" =~ ^[a-z0-9-]{1,39}$ ]] && [ -d "merged/extensions/$login" ]; then
+            dir="merged/extensions/$login"
           fi
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
           if [ -z "$dir" ]; then echo "No submission folder: nothing to scan."; fi

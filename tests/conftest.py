@@ -230,11 +230,18 @@ class FakeGitHub:
     users: dict[str, dict[str, Any]] = field(default_factory=dict)
     pulls: dict[int, dict[str, Any]] = field(default_factory=dict)
     files: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
-    closed: list[dict[str, Any]] = field(default_factory=list)
-    check_runs: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    #: login -> merge times (for count_merged_by)
+    merges: dict[str, list[datetime]] = field(default_factory=dict)
+    #: head sha -> workflow runs; suite id -> check runs
     workflow_runs: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
-    merged: list[tuple[int, str, str]] = field(default_factory=list)
+    suite_check_runs: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
+    #: (path, ref) -> file bytes at that commit
+    contents: dict[tuple[str, str], bytes] = field(default_factory=dict)
+    #: path on main -> last commit time
+    main_changes: dict[str, datetime] = field(default_factory=dict)
+    merged: list[tuple[int, str, str, str]] = field(default_factory=list)
     move_head_on_second_read: bool = False
+    fail_pulls: set[int] = field(default_factory=set)
     _reads: dict[int, int] = field(default_factory=dict)
 
     def add_user(self, login: str, uid: int, age_days: int = 400, kind: str = "User") -> None:
@@ -245,6 +252,8 @@ class FakeGitHub:
         return self.users[login.lower()]
 
     def get_pull(self, repo: str, number: int) -> dict[str, Any]:
+        if number in self.fail_pulls:
+            raise RuntimeError("API error")
         self._reads[number] = self._reads.get(number, 0) + 1
         pr = json.loads(json.dumps(self.pulls[number]))
         if self.move_head_on_second_read and self._reads[number] > 1:
@@ -257,17 +266,25 @@ class FakeGitHub:
     def list_open_pulls(self, repo: str) -> list[dict[str, Any]]:
         return [p for p in self.pulls.values() if p.get("state", "open") == "open"]
 
-    def list_closed_pulls_since(self, repo: str, since: datetime) -> list[dict[str, Any]]:
-        return self.closed
+    def count_merged_by(self, repo: str, login: str, since: datetime) -> int:
+        return sum(1 for t in self.merges.get(login.lower(), []) if t >= since)
 
-    def list_check_runs(self, repo: str, sha: str) -> list[dict[str, Any]]:
-        return self.check_runs.get(sha, [])
+    def list_workflow_runs(self, repo: str, sha: str, branch: str) -> list[dict[str, Any]]:
+        return [w for w in self.workflow_runs.get(sha, []) if w.get("head_branch") == branch]
 
-    def list_workflow_runs(self, repo: str, sha: str) -> list[dict[str, Any]]:
-        return self.workflow_runs.get(sha, [])
+    def list_suite_check_runs(self, repo: str, suite_id: int) -> list[dict[str, Any]]:
+        return self.suite_check_runs.get(suite_id, [])
 
-    def merge_pull(self, repo: str, number: int, sha: str, title: str) -> dict[str, Any]:
-        self.merged.append((number, sha, title))
+    def last_commit_time(self, repo: str, branch: str, path: str) -> datetime | None:
+        return self.main_changes.get(path)
+
+    def get_file(self, repo: str, path: str, ref: str) -> bytes | None:
+        return self.contents.get((path, ref))
+
+    def merge_pull(
+        self, repo: str, number: int, sha: str, title: str, message: str
+    ) -> dict[str, Any]:
+        self.merged.append((number, sha, title, message))
         return {"merged": True}
 
 
@@ -279,13 +296,25 @@ class FakePyPI:
         return self.files.get((project, version, filename))
 
 
-def pull_request(number: int, login: str, uid: int, sha: str = "a" * 40, files: int = 0) -> dict:
+def pull_request(
+    number: int,
+    login: str,
+    uid: int,
+    sha: str = "a" * 40,
+    files: int = 0,
+    head_repo: str | None = None,
+    branch: str = "submit",
+) -> dict:
     return {
         "number": number,
         "state": "open",
         "draft": False,
         "user": {"login": login, "id": uid},
-        "head": {"sha": sha},
+        "head": {
+            "sha": sha,
+            "ref": branch,
+            "repo": {"full_name": head_repo or f"{login}/turbo-ea-community-extensions"},
+        },
         "base": {"ref": "main", "repo": {"full_name": REPO}},
         "changed_files": files,
         "title": "anything",

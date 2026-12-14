@@ -25,10 +25,12 @@ from community.limits import (
     KEY_RE,
     KEY_SEPARATOR,
     MAX_CODE_BUNDLE_BYTES,
+    MAX_CODE_FILE_BYTES,
     MAX_CODE_SOURCE_BYTES,
     MAX_CONTENT_FILES,
     MAX_CONTENT_ROWS,
     MAX_DATA_SOURCE_BYTES,
+    MAX_DEPENDENCY_WHEELS,
     MAX_LOGO_BYTES,
     MAX_SOURCE_FILES,
     MAX_TEXT_FILE_BYTES,
@@ -45,7 +47,7 @@ from community.wheel import PackageIndex, parse_requirements, wheel_problems
 
 DATA_ROOT_FILES = {"extension.json", "CHANGELOG.md", "LICENSE", "README.md"}
 # Mirrors teax's COMMUNITY_CONTENT_PATH (content/**/*.json).
-_CONTENT_FILE = re.compile(r"^content/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.json$")
+_CONTENT_FILE = re.compile(r"^content/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.json\Z")
 TEXT_SUFFIXES = {
     ".py",
     ".pyi",
@@ -63,7 +65,6 @@ TEXT_SUFFIXES = {
     ".yml",
     ".sql",
     ".html",
-    ".svg",
     ".csv",
     ".lock",
     ".typed",
@@ -82,11 +83,20 @@ DEPENDENCY_MANIFESTS = {
     "Pipfile.lock",
 }
 BUNDLE_OWN_FILES = {"manifest.json", "manifest.sig"}
-# Active content in an SVG (a logo is shown in the admin UI).
-_SVG_ACTIVE = re.compile(
-    r"<\s*script|<\s*foreignObject|\son[a-z]+\s*=|javascript:|(?:xlink:)?href\s*=\s*[\"']\s*(?!#)",
-    re.IGNORECASE,
-)
+# A logo's first bytes must say what its name says (SVG is not accepted at all: it is a
+# document that can carry script, and a raster logo serves the same purpose).
+_IMAGE_MAGIC = {
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".webp": (b"RIFF",),
+}
+
+
+def _image_matches(suffix: str, data: bytes) -> bool:
+    if suffix == ".webp":
+        return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return any(data.startswith(m) for m in _IMAGE_MAGIC.get(suffix, ()))
 
 
 @dataclass
@@ -107,19 +117,19 @@ class Extension:
 
 def parse_key(key: Any) -> tuple[str, str, str] | None:
     """``(tier, publisher, name)`` for a community repository key, else None."""
-    if not isinstance(key, str) or not KEY_RE.match(key):
+    if not isinstance(key, str) or not KEY_RE.fullmatch(key):
         return None
     for prefix, tier in ((DATA_PREFIX, TIER_DATA), (CODE_PREFIX, TIER_CODE)):
         if key.startswith(prefix):
             rest = key[len(prefix) :]
             publisher, sep, name = rest.partition(KEY_SEPARATOR)
-            if sep and PUBLISHER_RE.match(publisher) and EXT_NAME_RE.match(name):
+            if sep and PUBLISHER_RE.fullmatch(publisher) and EXT_NAME_RE.fullmatch(name):
                 return tier, publisher, name
     return None
 
 
 def version_tuple(version: str) -> tuple[int, int, int]:
-    m = VERSION_RE.match(version)
+    m = VERSION_RE.fullmatch(version)
     if not m:
         raise ValueError(f"not a version: {version!r}")
     return int(m[1]), int(m[2]), int(m[3])
@@ -190,7 +200,7 @@ def _common_problems(
     problems += listing_problems(manifest)
     core = manifest.get("core")
     core_min = core.get("min") if isinstance(core, dict) else None
-    if not isinstance(core_min, str) or not VERSION_RE.match(core_min):
+    if not isinstance(core_min, str) or not VERSION_RE.fullmatch(core_min):
         # Turbo EA drops an index entry whose core_min is not a strict version.
         problems.append("core.min must be a version like 2.244.0")
     if not manifest.get("capabilities"):
@@ -254,7 +264,7 @@ def validate_extension(
     if name != ext_dir.name:
         problems.append(f"folder name {ext_dir.name!r} must equal the key's name part {name!r}")
     version = manifest.get("version")
-    if not isinstance(version, str) or not VERSION_RE.match(version):
+    if not isinstance(version, str) or not VERSION_RE.fullmatch(version):
         return None, problems + ["version must be MAJOR.MINOR.PATCH (digits only)"]
     ext = Extension(login, name, str(key), tier, version, manifest, ext_dir, files)
     problems += _common_problems(ext_dir, files, manifest, version)
@@ -276,7 +286,7 @@ def _data_problems(ext: Extension) -> list[str]:
         total += (ext.path / rel).stat().st_size
         if rel in DATA_ROOT_FILES:
             continue
-        if _CONTENT_FILE.match(rel):
+        if _CONTENT_FILE.fullmatch(rel):
             content_files.append(rel)
             continue
         top = rel.split("/", 1)[0]
@@ -347,19 +357,25 @@ def _code_file_problems(ext: Extension) -> list[str]:
             problems.append(f"{rel}: do not commit wheels; they are read from the signed bundle")
             continue
         suffix = p.suffix.lower()
+        if suffix == ".svg":
+            problems.append(f"{rel}: SVG files are not accepted; a logo is PNG, JPEG or WebP")
+            continue
         if suffix in IMAGE_SUFFIXES:
             if rel != logo:
                 problems.append(f"{rel}: the only image accepted is the manifest's logo")
             elif size > MAX_LOGO_BYTES:
                 problems.append(f"{rel}: logo larger than {human_bytes(MAX_LOGO_BYTES)}")
+            elif not _image_matches(suffix, (ext.path / rel).read_bytes()[:16]):
+                problems.append(f"{rel}: the file is not a {suffix[1:].upper()} image")
             continue
         if not _is_text(rel):
             problems.append(f"{rel}: file type not accepted (source and text files only)")
             continue
+        if size > MAX_CODE_FILE_BYTES:
+            problems.append(f"{rel}: larger than {human_bytes(MAX_CODE_FILE_BYTES)}")
+            continue
         text = (ext.path / rel).read_bytes().decode("utf-8", errors="replace")
         problems += obfuscation_problems(rel, text)
-        if suffix == ".svg" and _SVG_ACTIVE.search(text):
-            problems.append(f"{rel}: an SVG may not contain scripts, event handlers or links")
     if total > MAX_CODE_SOURCE_BYTES:
         problems.append(
             f"the extension folder is {total} bytes (at most {human_bytes(MAX_CODE_SOURCE_BYTES)})"
@@ -473,6 +489,13 @@ def _code_problems(
     if req_path.is_file():
         requirements, req_problems = parse_requirements(req_path.read_text("utf-8", "replace"))
         problems += req_problems
+    if len(wheels) > MAX_DEPENDENCY_WHEELS + 1:
+        # Checked before any PyPI lookup: each dependency wheel costs one.
+        problems.append(
+            f"{ext.bundle_rel}: {len(wheels)} wheels; at most {MAX_DEPENDENCY_WHEELS} dependency "
+            "wheels besides the extension's own"
+        )
+        return problems
     dependency_names = set()
     for name, content in sorted(wheels.items()):
         kind, wp = wheel_problems(

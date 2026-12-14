@@ -7,12 +7,13 @@ digest PyPI publishes for a wheel.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 _NEXT_LINK = re.compile(r'<([^>]+)>;\s*rel="next"')
@@ -28,13 +29,19 @@ class GitHub(Protocol):
 
     def list_open_pulls(self, repo: str) -> list[dict[str, Any]]: ...
 
-    def list_closed_pulls_since(self, repo: str, since: datetime) -> list[dict[str, Any]]: ...
+    def count_merged_by(self, repo: str, login: str, since: datetime) -> int: ...
 
-    def list_check_runs(self, repo: str, sha: str) -> list[dict[str, Any]]: ...
+    def list_workflow_runs(self, repo: str, sha: str, branch: str) -> list[dict[str, Any]]: ...
 
-    def list_workflow_runs(self, repo: str, sha: str) -> list[dict[str, Any]]: ...
+    def list_suite_check_runs(self, repo: str, suite_id: int) -> list[dict[str, Any]]: ...
 
-    def merge_pull(self, repo: str, number: int, sha: str, title: str) -> dict[str, Any]: ...
+    def last_commit_time(self, repo: str, branch: str, path: str) -> datetime | None: ...
+
+    def get_file(self, repo: str, path: str, ref: str) -> bytes | None: ...
+
+    def merge_pull(
+        self, repo: str, number: int, sha: str, title: str, message: str
+    ) -> dict[str, Any]: ...
 
 
 def parse_time(value: str) -> datetime:
@@ -108,36 +115,57 @@ class HttpGitHub:
     def list_open_pulls(self, repo: str) -> list[dict[str, Any]]:
         return self._paged(f"/repos/{repo}/pulls", {"state": "open", "sort": "created"})
 
-    def list_closed_pulls_since(self, repo: str, since: datetime) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        url = f"/repos/{repo}/pulls"
-        for page in range(1, MAX_PAGES + 1):
-            batch = self._get(
-                url,
-                {
-                    "state": "closed",
-                    "sort": "updated",
-                    "direction": "desc",
-                    "per_page": 100,
-                    "page": page,
-                },
-            )
-            out.extend(batch)
-            if len(batch) < 100 or parse_time(batch[-1]["updated_at"]) < since:
-                break
-        return out
+    def count_merged_by(self, repo: str, login: str, since: datetime) -> int:
+        """Pull requests by ``login`` merged into ``repo`` since ``since``, from the search
+        API's total count: one request, however many other pull requests were closed."""
+        stamp = since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        query = f"repo:{repo} is:pr is:merged author:{login} merged:>={stamp}"
+        payload = self._get("/search/issues", {"q": query, "per_page": 1})
+        return int(payload.get("total_count", 0))
 
-    def list_check_runs(self, repo: str, sha: str) -> list[dict[str, Any]]:
+    def list_workflow_runs(self, repo: str, sha: str, branch: str) -> list[dict[str, Any]]:
+        # Newest first (the API's order); filtered server-side to this commit, branch and
+        # event, so the page cap is far beyond what one pull request produces.
         return self._paged(
-            f"/repos/{repo}/commits/{sha}/check-runs", {"filter": "all"}, "check_runs"
+            f"/repos/{repo}/actions/runs",
+            {"head_sha": sha, "branch": branch, "event": "pull_request"},
+            "workflow_runs",
         )
 
-    def list_workflow_runs(self, repo: str, sha: str) -> list[dict[str, Any]]:
-        return self._paged(f"/repos/{repo}/actions/runs", {"head_sha": sha}, "workflow_runs")
+    def list_suite_check_runs(self, repo: str, suite_id: int) -> list[dict[str, Any]]:
+        return self._paged(
+            f"/repos/{repo}/check-suites/{int(suite_id)}/check-runs",
+            {"filter": "all"},
+            "check_runs",
+        )
 
-    def merge_pull(self, repo: str, number: int, sha: str, title: str) -> dict[str, Any]:
+    def last_commit_time(self, repo: str, branch: str, path: str) -> datetime | None:
+        commits = self._get(f"/repos/{repo}/commits", {"sha": branch, "path": path, "per_page": 1})
+        if not commits:
+            return None
+        return parse_time(commits[0]["commit"]["committer"]["date"])
+
+    def get_file(self, repo: str, path: str, ref: str) -> bytes | None:
+        try:
+            payload = self._get(f"/repos/{repo}/contents/{urllib.parse.quote(path)}", {"ref": ref})
+        except HttpError as exc:
+            if exc.status == 404:
+                return None
+            raise
+        if not isinstance(payload, dict) or payload.get("encoding") != "base64":
+            return None
+        return base64.b64decode(payload.get("content", ""))
+
+    def merge_pull(
+        self, repo: str, number: int, sha: str, title: str, message: str
+    ) -> dict[str, Any]:
         url = f"{self.api_url}/repos/{repo}/pulls/{int(number)}/merge"
-        body = {"merge_method": "squash", "sha": sha, "commit_title": title}
+        body = {
+            "merge_method": "squash",
+            "sha": sha,
+            "commit_title": title,
+            "commit_message": message,
+        }
         return self._request("PUT", url, body)[0]
 
 

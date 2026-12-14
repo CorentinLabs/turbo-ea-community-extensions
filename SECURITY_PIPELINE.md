@@ -7,13 +7,13 @@ live in [`tools/community/limits.py`](tools/community/limits.py).
 
 | Workflow | Trigger | Token | Secrets | Gates |
 |---|---|---|---|---|
-| Validate submission (`validate.yml`) | `pull_request` | read-only | none | yes |
+| Validate submission (`validate.yml`) | `pull_request` (opened, synchronize, reopened, ready_for_review) | read-only | none | yes |
 | CI (`ci.yml`) | `pull_request`, push to `main`, weekly | read-only | none | yes |
 | Security (`security.yml`) | `pull_request`, push to `main`, weekly | read-only | none | yes |
 | CodeQL (`codeql.yml`) | `pull_request`, push to `main`, weekly | read; upload on `main` | none | yes |
 | Scorecard (`scorecard.yml`) | weekly | read; SARIF upload | none | no (informational) |
 | Auto-merge submissions (`automerge.yml`) | `workflow_run`, every 30 min | contents + pull-requests write | none | — |
-| Publish index (`publish.yml`) | hourly, manual, push of `revoked.json` | contents write | `COMMUNITY_SIGNING_KEY` (environment `publish`, `main` only) | — |
+| Publish index (`publish.yml`) | hourly, manual, push of `revoked.json` | contents write | `COMMUNITY_SIGNING_KEY` (environment `publish`, `main` only), in the "Build new versions" step only | — |
 
 Required checks (branch protection on `main`), by exact name:
 
@@ -21,8 +21,12 @@ Required checks (branch protection on `main`), by exact name:
 `Dependency audit`, `Workflow lint`, `CodeQL (python)`, `CodeQL (actions)`.
 
 The auto-merge job requires the same list (`REQUIRED_CHECKS` in `limits.py`), and checks that
-each was produced by the expected workflow file of this repository for a `pull_request` run
-on the exact head commit.
+each was produced by GitHub Actions for a `pull_request` run of **this** pull request (its
+head repository and branch) on the exact head commit, recently enough (see Auto-merge).
+
+`.github/CODEOWNERS` gives the owner every path except `/extensions/` and `/publishers/`,
+and the ruleset requires a code-owner review: a pull request touching anything else cannot
+merge, automatically or by hand, without the owner's approval (`docs/owner-setup.md`).
 
 Every action is pinned to a full commit SHA with its version in a comment. Every job has
 `permissions:` (the workflow default is none), a timeout, and checkouts with
@@ -33,27 +37,40 @@ checksum database (`tools/scanners/install-go-tools.sh`).
 
 ## Validate submission
 
-Runs the validators from the **base** revision against the pull request's files, checked out
-as data. Submitted code is never imported, installed, built or executed: wheels and bundles
-are unzipped in memory and compared.
+Both jobs check out `refs/heads/main` **as it is when the job runs** (not the pull request's
+base, which can be old) into `trusted`, and the pull request head into `pr`, both as data.
+`tools/scanners/merge-pr.sh` then builds the **merge result** in a worktree of `trusted`: it
+fetches the head from the local `pr` checkout, refuses it unless it is the exact head SHA of
+the event, merges with hooks disabled (`core.hooksPath=/dev/null`) and fails the job on any
+conflict. The validators and scanners read that merge, so what is checked is what main
+would hold after a merge, judged by main's current rules. Submitted code is never imported,
+installed, built or executed: wheels and bundles are unzipped in memory and compared.
+
+Why validating the merge but pinning auto-merge to the head SHA stays sound: auto-merge
+squashes with `sha` set to the head that was checked, so a later push makes the merge call
+fail; a change on `main` to anything the checks depend on (`tools/`, `.github/`, `.semgrep/`,
+`revoked.json`) makes every earlier result stale (see Auto-merge); and the only other
+changes `main` can get without a manual review are other authors' submissions, which cannot
+touch this author's folder or record. The one cross-folder rule, a listing name used by
+another publisher, is enforced again by publish, which lists the first holder only.
 
 ### Submission rules (`community.cli validate-pr`)
 
 | Check | Blocks | Why |
 |---|---|---|
 | Changed paths (new and old names, from the pull request files API) | anything outside `extensions/<login>/<name>/**` and `publishers/<login>.json` when the pull request touches either; a file list over 300 entries or incomplete | Ownership. A login is compared as a whole path segment, so `a` never owns `a-b`. |
-| Publisher record | a publisher listed in `revoked.json` (an invalid list refuses everyone); a missing record; `github_id` other than the author's id; a changed `github_id` or `login`; an author whose id differs from the recorded one | An extension belongs to one account for good; a renamed or re-registered login cannot update it. |
+| Publisher record | a publisher listed in `revoked.json`, or an author whose account id is the `github_id` of a revoked publisher (from the revocation entry or that publisher's record), so a renamed account stays banned (an invalid list refuses everyone); a missing record; `github_id` other than the author's id; a changed `github_id` or `login`; an author whose id differs from the recorded one. Replacing a recorded (non-null) `key` passes with a note but is never auto-merged; setting a first key is ordinary | An extension belongs to one account for good; a renamed or re-registered login cannot update it; a stolen account cannot swap the signing key without the owner. |
 | Account | younger than 30 days; not a personal account | Throw-away accounts. |
-| Rate | 3 merged pull requests by the author in the last 7 days; another open submission by the author | Spam. |
+| Rate | 3 merged pull requests by the author in the last 7 days (counted with the search API by author, so no number of other closed pull requests hides them); another open submission by the author | Spam. |
 | Volume | more than 10 listings per publisher; a listing name another listing uses (NFKC, case-insensitive) | Spam, impersonation. |
 | Versions | a changed extension whose version is not strictly higher than on `main`; a changed key; a deleted listing | A merged version is immutable. |
 | Listing text | name over 80 characters or not plain ASCII, or changed by NFKC; description over 2000, summary over 160; any URL, web address, domain, e-mail, HTML or markdown link; control characters; bidirectional overrides, isolates, zero-width spaces and other format characters (the name refuses the joiners and directional marks too; text keeps them because Persian, Hindi, Arabic and Hebrew need them) | Advertising, phishing, spoofed names (Trojan Source). |
 | Text files | links that are not `https://` in documents and content; bidirectional/format characters in any text file | Same. XML namespace names (`http://www.w3.org/…`) are identifiers, not links. |
-| Tree | symbolic links (never followed), hidden files and folders, empty folders (a submodule), executable files, more than 500 files | Nothing can point outside the folder or steer a scanner. |
-| Structure | key shape per tier; name part equals the folder; `teax lint`; non-empty `LICENSE`; `CHANGELOG.md` entry for the version; strict JSON (duplicate keys and NaN refused) | Two JSON parsers must not disagree about a manifest. |
+| Tree | symbolic links (never followed), hidden files and folders, empty folders (a submodule), executable files, more than 500 files; a control character anywhere in a path (such a path is never a submission path, so the pull request is refused); an extension folder name outside the name rules | Nothing can point outside the folder or steer a scanner. |
+| Structure | key, version, login and folder name matched as a whole (`fullmatch`, patterns ending in `\Z`), so a trailing newline or control character never passes; key shape per tier; name part equals the folder; `teax lint`; non-empty `LICENSE`; `CHANGELOG.md` entry for the version; strict JSON (duplicate keys and NaN refused) | Two JSON parsers must not disagree about a manifest. |
 | Data tier | Turbo EA's data-only rules (`community_problems` from the vendored `tools/teax.py`; fails closed if the function is missing); no `backend/`, `frontend/`, `dist/`; allowed sheets only; at most 5 MiB and 5000 content rows | What Turbo EA itself enforces on `community-*` bundles, checked before merge. |
-| Author-signed tier | a publisher record without a key; `dist/<key>-<version>.teax` missing, over 5 MiB, or not verifying against the publisher's key; any bundle member that is not the committed file byte for byte; a committed file missing from the bundle; a signed manifest that differs from `extension.json` beyond what `teax pack` adds (`schema`, `files`, `key_id`, and the defaults for `entitlement_key` / `sdk_version`); `teax lint` problems including imports of Turbo EA internals other than the SDK; committed wheels or binaries (except the manifest's logo); an SVG with scripts, event handlers or links | The listed bundle is exactly the reviewed source. |
-| Wheels (in the bundle) | a name that is not `*-py3-none-any.whl` (core's own rule); a `.pth` file, a `.data` section, a native or compiled file; a `RECORD` that does not match; in the extension's own wheel (named by `backend/pyproject.toml`): anything but wheel metadata and `.py` files byte-equal to `backend/` (or `backend/src/`); any other wheel must be pinned with its sha256 in `backend/requirements.txt` and be byte-equal to the file PyPI publishes under that name | Core installs extra pure-Python dependency wheels, so the author-signed tier may ship them; this proves where each came from. |
+| Author-signed tier | a publisher record without a key; `dist/<key>-<version>.teax` missing, over 5 MiB, or not verifying against the publisher's key; any bundle member that is not the committed file byte for byte; a committed file missing from the bundle; a signed manifest that differs from `extension.json` beyond what `teax pack` adds (`schema`, `files`, `key_id`, and the defaults for `entitlement_key` / `sdk_version`); `teax lint` problems including imports of Turbo EA internals other than the SDK; committed wheels or binaries (except the manifest's logo, which must be PNG, JPEG or WebP by its first bytes); any `.svg` file; a source or text file over 512 KiB; more than 20 dependency wheels (checked before any PyPI lookup) | The listed bundle is exactly the reviewed source; the caps bound the work one submission can cause. |
+| Wheels (in the bundle) | a name that is not `*-py3-none-any.whl` (core's own rule); a `.pth` file, a `.data` section, a native or compiled file; a `RECORD` that does not match; in the extension's own wheel (named by `backend/pyproject.toml`): anything but wheel metadata and `.py` files byte-equal to `backend/` (or `backend/src/`); any other wheel must be pinned with its sha256 in `backend/requirements.txt` and be byte-equal to the file PyPI publishes under that name | Core installs extra pure-Python dependency wheels, so the author-signed tier may ship them; this proves where each came from. **It proves only that: the code inside dependency wheels is not scanned.** |
 | Obfuscation (`.py`, `.js`, `.mjs`, `.cjs`, `.css`) | a line over 400 characters; average line length over 160 in a file of 2 KiB or more; a run of 256+ base64/hex characters; entropy above 5.6 bits/character in a file of 1 KiB or more; more than 20 `\x`/`\u` escapes on a line | Readable source is what makes signing by the author meaningful. There is no override. |
 | Archives (`.teax`, wheels) | unreadable zip; data before the first member; more than 1000 members; path traversal, absolute or drive paths, backslashes, control characters; duplicate names (also by case); symbolic links or special files; encrypted members; a member over 16 MiB or more than 32 MiB unpacked; a compression ratio above 100:1 for members of 64 KiB or more; a member whose size or CRC does not match its header; nested archives (except `wheels/*.whl` in a bundle) | Zip slip, zip bombs, smuggled payloads. |
 
@@ -62,14 +79,16 @@ outbound HTTP, secrets, jobs and agent tools are allowed (community contract §1
 
 ### Submission scanners (`tools/scanners/scan-submission.sh`)
 
-Runs only after Submission rules passed, on a copy of `extensions/<author login>/`, so no
-configuration of the pull request can steer a scanner. Any finding fails the job.
+Runs only after Submission rules passed, on a copy of `extensions/<author login>/` from the
+merge result, so no configuration of the pull request can steer a scanner. Any finding fails
+the job. The scanners read the extension folder; the dependency wheels inside an
+author-signed bundle are not unpacked for them (see Known gaps).
 
 | Scanner | Threshold | Notes |
 |---|---|---|
 | gitleaks 8.30.1 | any finding | default rules plus `.gitleaks.toml` from the base revision; looks inside archives (`--max-archive-depth 3`); inline `gitleaks:allow` comments and ignore files are not honoured. |
-| Bandit (hash-pinned) | any finding of the selected tests, `# nosec` ignored | Only dangerous-code tests: B102 exec, B307 eval, B301/B302/B506 unsafe deserialisation, B601–B607/B609 processes, B103 permissive chmod, B108/B306 insecure temporary files, B323/B501–B504 disabled TLS verification. Network access (B310, B113) is not tested. |
-| Semgrep (hash-pinned, local rules in `.semgrep/`) | any finding, `nosemgrep` ignored, no default ignore list | Python: eval/exec/compile of non-literal strings, starting processes, ctypes/cffi, unsafe deserialisation, dynamic imports and `sys.path`/`sys.modules` changes, writing to absolute paths, `rmtree`, chmod/chown, changing the process environment. JavaScript: eval/`new Function`/string timers, dynamic `import()` of non-relative modules, script elements, `document.write`, WebAssembly, workers, `document.cookie`, `child_process`. Registry rule packs are not used: they are unpinned and flag ordinary network use. |
+| Bandit (hash-pinned) | any finding of the selected tests, `# nosec` ignored, default excludes cleared (`-x ''`: `.git`, `__pycache__`, `.tox`, `*.egg` are scanned too) | Only dangerous-code tests: B102 exec, B307 eval, B301/B302/B506 unsafe deserialisation, B601–B607/B609 processes, B103 permissive chmod, B108/B306 insecure temporary files, B323/B501–B504 disabled TLS verification. Network access (B310, B113) is not tested. |
+| Semgrep (hash-pinned, local rules in `.semgrep/`) | any finding, `nosemgrep` ignored, no default ignore list, no size limit (`--max-target-bytes 0`), `--strict`: a file Semgrep can only partly parse fails the job | Python: eval/exec/compile of non-literal strings, starting processes, ctypes/cffi, unsafe deserialisation, dynamic imports and `sys.path`/`sys.modules` changes, writing to absolute paths, `rmtree`, chmod/chown, changing the process environment. JavaScript: eval/`new Function`/string timers, dynamic `import()` of non-relative modules, script elements, `document.write`, WebAssembly, workers, `document.cookie`, `child_process`. Registry rule packs are not used: they are unpinned and flag ordinary network use. |
 | OSV-Scanner 2.7.1 | any known vulnerability | Only when a dependency manifest is present (`package.json`, lockfiles, `requirements*.txt`, `pyproject.toml`, …). Run with an empty `--config`, so an `osv-scanner.toml` inside the submission cannot hide a finding. |
 | ClamAV | any detection, including archive limits exceeded | Ubuntu package and current signatures (not pinned; see the TODO in `validate.yml`). |
 
@@ -107,21 +126,61 @@ that could upload.
 `tools/community/automerge.py`. A pull request is merged when it is open, not a draft,
 targets `main`, changes only the author's own paths (so never a workflow, a tool, a document,
 `revoked.json` or another account's folder), the author's id equals the recorded
-`github_id`, and every required check succeeded on the head commit as described above. It is
-merged by squash with `sha` set to that head commit, so a later push makes the merge fail.
-The job installs nothing and checks out only `main`.
+`github_id`, it does not replace a recorded key, and every required check succeeded for it:
+
+- **Which runs count.** Workflow runs are listed for the head SHA with `branch` and
+  `event=pull_request` filters, newest first, and kept only when their head repository and
+  head branch are this pull request's and they ran in this repository; then the check runs
+  of those runs' check suites (`filter=all`) are read, and for each required name the newest
+  one (highest id) decides. Another pull request on the same commit (a copy pushed from
+  another fork) can therefore neither satisfy nor block this one. `filter=latest` on the
+  commit's check runs is not used: it picks the latest run across every pull request on
+  that commit, which is exactly what must not decide.
+- **Freshness.** The workflow run must have started within the last 24 hours and after the
+  last commit on `main` that touched `tools/`, `.github/`, `.semgrep/` or `revoked.json`.
+  Otherwise the pull request is left open with "push a commit or close and reopen the pull
+  request to run the checks again".
+- **Merge.** Squash, with `sha` set to that head commit (a later push makes the merge fail),
+  a title the job builds from the validated key and version ("Submission from <login>: …
+  (#n)") and an empty message, so no author text reaches `main`'s history.
+- **Robustness.** Each pull request is evaluated in its own `try`; one that fails to
+  evaluate is reported and the sweep goes on. On `workflow_run` only the pull requests at
+  that run's head SHA are evaluated (the SHA is a hint, never trusted for anything else);
+  the 30-minute schedule sweeps every open pull request.
+
+The job installs nothing, runs on the runner's `python3` with the standard library only, and
+checks out only `main`.
 
 ## Publish
 
-`tools/community/publish.py`. For each extension on `main`:
+`tools/community/publish.py`, in two invocations with two pushes, so nothing a submission
+does can stall a revocation:
+
+- **Phase 1, "Apply revocations"** (`--revocations-only`, no secret, no network, no
+  validation): reads `revoked.json` and the previous index, drops every entry that is
+  revoked (key, version, publisher login, or a publisher record whose `github_id` is a
+  revoked account's), whose folder is gone from `main`, or whose bundle is not on `dist`
+  with its recorded hash, writes `index.json`, and the next step pushes it. This runs and
+  pushes before any candidate is looked at.
+- **Phase 2, "Build new versions"** (the only step with `COMMUNITY_SIGNING_KEY`): a version
+  already listed is **immutable**: it is kept as it is (unless phase 1 dropped it), never
+  re-validated and never looked up on PyPI again. Only new versions are candidates. Revoked
+  publishers, revoked keys and versions and malformed folder names are skipped before any
+  validation. Candidates are taken oldest first (by the time their folder last changed on
+  `main`) within a **15-minute budget**; the rest wait for the next hourly run with a
+  notice. When the index already holds 2000 entries, listed entries stay and every new one
+  is refused with a warning ("NOT LISTED, the index is full").
+
+For each new version:
 
 1. The newest first-parent commit of `main` that touched the folder must be at least 72
    hours old by its **committer** date. GitHub sets the committer date when it squash-merges;
    an author date is whatever the submitter's git said (`git commit --date`), so it is never
    used. Following first parents only keeps the commits of any merged side branch, whose
    dates their author chose, out of the calculation.
-2. The folder must pass every validator again, the name must not be taken by an earlier
-   listing, and the publisher must be under the listing cap.
+2. The folder must pass every validator again (the extension and wheel rules, including the
+   20-wheel cap, before any PyPI lookup), the name must not be taken by an earlier listing,
+   and the publisher must be under the listing cap.
 3. Nothing revoked (extension, version, or publisher) is published.
 4. Data bundles are packed from an allow-listed copy of the folder and signed with the
    community key. The key goes from the environment straight to teax's `pack` in memory: it
@@ -131,10 +190,11 @@ The job installs nothing and checks out only `main`.
 5. Author-signed bundles are copied byte for byte after the validators re-verified them.
 6. A bundle file on `dist` is never rewritten. For an author-signed bundle, different bytes
    under the same name skip that extension. A data bundle is not byte-reproducible (zip timestamps),
-   so a rebuild is compared by its signed `files` map instead: different content under the
-   same version skips that extension. Otherwise the existing file is kept as is.
+   so a rebuild is compared by its whole signed manifest instead (`teax pack` writes no
+   timestamp into it): any difference skips that extension. Otherwise the existing file is
+   kept as is.
 7. When the newest version cannot be published yet, the entry already in the previous index
-   is kept (its bundle is on `dist`), unless it is revoked.
+   is kept (its bundle is on `dist`), unless phase 1 dropped it.
 
 Without `COMMUNITY_SIGNING_KEY` the run publishes author-signed entries and the revocation
 lists, keeps data entries whose bundles are already on `dist`, and prints a notice for every
@@ -147,7 +207,8 @@ extension still publishes. A failure outside one extension (an invalid `revoked.
 secret that does not match `tools/community-public-key.txt`, unreadable git history, an
 index entry whose bundle is not on disk with the recorded hash and size) fails the run:
 `index.json` is not written, the command exits non-zero, and the push step, which has no
-`if:` override, does not run. Every file is written to a temporary file in the same folder
+`if:` override, does not run. A phase 2 failure cannot undo phase 1: its push already
+happened. Every file is written to a temporary file in the same folder
 and moved into place with `os.replace`, bundles first and `index.json` (which carries the
 revocation lists) last. The push step also does nothing when the publisher reports that the
 index did not change (`--changed-flag`).
@@ -160,6 +221,15 @@ index did not change (`--changed-flag`).
   no pinned SHA available yet (`TODO(owner)` in `scorecard.yml`). The Go toolchain is the
   runner's own (the tools it builds are pinned and checked against Go's checksum database).
   Dependabot does not watch the Go-installed tools.
+- **Dependency wheels are not scanned.** A third-party wheel in an author-signed bundle is
+  proven to be the exact file PyPI serves for the version and hash pinned in
+  `requirements.txt`, and OSV-Scanner checks the pins for known vulnerabilities. Its code is
+  not read by gitleaks, Bandit, Semgrep, ClamAV or the obfuscation rules.
+- **Fork branch names are the author's.** The check-run lookup filters on the pull
+  request's head repository and branch, both reported by GitHub; a second pull request
+  from another fork with the same branch name is told apart by the head repository only.
+- **Rulesets cannot be tested from here.** The code-owner review, the bypass mode and the
+  `dist` ruleset are settings; `docs/owner-setup.md` §5 says how the owner checks them.
 - **Heuristics, not proof.** The obfuscation and minified-code thresholds, the Semgrep rules
   and the Bandit tests reduce accidents and catch the obvious; they do not prove that code is
   safe. An author-signed extension can do whatever the SDK and its operator allow once its

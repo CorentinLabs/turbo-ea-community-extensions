@@ -40,8 +40,18 @@ The first submission creates `publishers/<your login>.json`:
   registers your old login, the new owner of the login cannot touch your extensions.
 - `login` is your login in lower case and equals the file name.
 - `key` is your public signing key for author-signed extensions, or `null` if you only
-  publish data extensions. You may change it in a later submission; `github_id` and `login`
-  can only be changed by the owner.
+  publish data extensions. Setting it for the first time (from `null`) is an ordinary
+  submission and is merged automatically. `github_id` and `login` can only be changed by the
+  owner.
+
+### Rotating your key
+
+Replacing a key that is already recorded is **never merged automatically**: the owner
+reviews a rotation by hand, because a stolen GitHub account must not be able to swap in its
+own key. The checks pass and leave a note; the pull request then waits for the owner. Ship
+the rotation in its own pull request, with every extension re-signed under the new key.
+After the merge, instances whose operator pinned your old key see a key mismatch for your
+new versions until that operator updates the key they trust; tell them in your changelog.
 
 ## A data extension, step by step
 
@@ -128,11 +138,17 @@ The first submission creates `publishers/<your login>.json`:
    every `.py` file in it with your committed `backend/` source.
 4. Third-party Python packages: ship them as `py3-none-any` wheels in the bundle, pin each
    one with its hash in `backend/requirements.txt` (`name==version --hash=sha256:…`, as
-   `pip-compile --generate-hashes` writes it), and use the exact file PyPI publishes. The
-   checks compare every byte with PyPI and run OSV-Scanner on the pins.
+   `pip-compile --generate-hashes` writes it), and use the exact file PyPI publishes. At
+   most 20 dependency wheels per bundle. The checks compare every byte with PyPI and run
+   OSV-Scanner on the pins; **they do not scan the code inside dependency wheels**: what is
+   proven is that each wheel is the file PyPI serves for that pinned version and hash.
 5. Open the pull request. When the checks pass it is merged, and the next hourly publishing
    run lists it (the 72-hour wait applies here too). Instances still install it only after
    their operator trusts your key.
+
+A logo is a PNG, JPEG or WebP file (its first bytes must say so). **SVG files are not
+accepted** anywhere in a submission, logo included: an SVG is a document that can carry
+script. Turbo EA's `local-hello` sample ships an SVG logo; convert it before you submit.
 
 What the checks look at for an author-signed extension is the artefact, never which SDK
 features it uses: every grant, the network, secrets, jobs and agent tools are allowed. They
@@ -140,7 +156,10 @@ refuse a bundle that does not verify against your key, a bundle that differs fro
 committed source, unsafe archives, minified or obfuscated code, imports of Turbo EA internals
 other than the SDK, and what the scanners report (secrets, malware, known-vulnerable
 dependencies, and genuinely dangerous code such as `eval` of dynamic strings, starting
-processes, loading native code, unpickling data, dynamic imports).
+processes, loading native code, unpickling data, dynamic imports). Semgrep runs in strict
+mode: **a file it cannot fully parse fails the job**, whatever it contains, so keep your
+source in syntax current Semgrep understands. Bandit scans every Python file, including
+under folders such as `__pycache__` or `.tox` that it would normally skip.
 
 ## The rules every submission must pass
 
@@ -175,8 +194,11 @@ Structure and size
 - A non-empty `LICENSE`; a `CHANGELOG.md` entry `## [<version>]` for the version.
 - Data extension: at most 5 MiB in total and 5000 content rows; no `backend/`, `frontend/`
   or `dist/`.
-- Author-signed: the bundle is at most 5 MiB.
+- Author-signed: the bundle is at most 5 MiB; each source or text file at most 512 KiB; at
+  most 20 dependency wheels; no SVG files.
 - No symbolic links, hidden files, empty folders or executable files.
+- No control character in any path, folder name, key or version (a trailing newline
+  included).
 
 ## Updates
 
@@ -184,6 +206,14 @@ Change the files, raise `version` (any change to a merged extension needs a stri
 version: a merged version is never changed), add the `CHANGELOG.md` entry, re-sign the
 bundle for an author-signed extension, and open a pull request from the same account. The
 previous version stays listed until the new one has waited its 72 hours.
+
+## How a pull request is checked
+
+The checks run on the **merge** of your pull request into the current `main`, with the
+validators from `main` (never from your branch). A pull request that does not merge cleanly
+fails; update your branch. A passed run is valid for 24 hours, and only until `main` changes
+its tools, workflows, scanner rules or `revoked.json`: after that the auto-merge job asks
+for a fresh run. To re-run the checks, push a commit or close and reopen the pull request.
 
 ## The 72-hour wait
 

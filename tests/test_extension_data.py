@@ -198,3 +198,31 @@ def test_human_bytes(n, text):
     from community.limits import human_bytes
 
     assert human_bytes(n) == text
+
+
+# --- anchors: a value with a trailing newline or control character never validates ----------
+
+
+@pytest.mark.parametrize("suffix", ["\n", "\r", "\x00", "‮"])
+def test_key_regexes_refuse_a_trailing_control_character(suffix):
+    from community.limits import EXT_NAME_RE, KEY_RE, PUBLISHER_RE, VERSION_RE
+
+    assert parse_key("community-alice--foo" + suffix) is None
+    assert not KEY_RE.fullmatch("community-alice--foo" + suffix)
+    assert not VERSION_RE.fullmatch("1.0.0" + suffix)
+    assert not EXT_NAME_RE.fullmatch("foo" + suffix)
+    assert not PUBLISHER_RE.fullmatch("alice" + suffix)
+    # .match (not fullmatch) must also refuse: every pattern ends in \Z, not $.
+    assert not KEY_RE.match("community-alice--foo\n") and not VERSION_RE.match("1.0.0\n")
+
+
+def test_version_with_a_trailing_newline_is_refused(tmp_path):
+    ext = make_data_extension(tmp_path, "alice")
+    set_manifest(ext, version="1.0.0\n")
+    assert check(ext)
+
+
+def test_key_and_folder_with_a_trailing_newline_are_refused(tmp_path):
+    ext = make_data_extension(tmp_path, "alice", name="foo\n")
+    set_manifest(ext, key="community-alice--foo\n")
+    assert check(ext)

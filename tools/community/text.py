@@ -42,7 +42,7 @@ INVISIBLE_CHARS = {
 }
 
 # A listing name is plain: ASCII letters, digits, spaces and a little punctuation.
-_PLAIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .,:;()&'+/!?#_-]*$")
+_PLAIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .,:;()&'+/!?#_-]*\Z")
 
 # Listing text must not advertise anywhere: no scheme URL, no www., no bare domain with a
 # common top-level domain, no e-mail address, no HTML tag, no markdown link or image.
@@ -125,7 +125,7 @@ def name_problems(name: Any) -> list[str]:
         problems.append(f"name is longer than {MAX_NAME_LENGTH} characters")
     if unicodedata.normalize("NFKC", name) != name:
         problems.append("name changes under Unicode NFKC normalisation; use plain characters")
-    if not _PLAIN_NAME.match(name):
+    if not _PLAIN_NAME.fullmatch(name):
         problems.append(
             "name may contain only ASCII letters, digits, spaces and . , : ; ( ) & ' + / ! ? # _ -"
             " and must start with a letter or digit"

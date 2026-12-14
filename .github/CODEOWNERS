@@ -1,12 +1,11 @@
-# Every path is owned by the repository owner. Review requests go to them for everything.
+# The repository owner owns everything except the submission folders.
 #
-# Submissions (extensions/<login>/** and publishers/<login>.json changed by <login> alone)
-# are still merged without an approval by the auto-merge workflow: branch protection does
-# not require a code-owner review (docs/owner-setup.md explains why), and anything that is
-# not a pure submission is never merged automatically, so the owner merges it by hand.
-*                     @vincentmakes
-/.github/             @vincentmakes
-/tools/               @vincentmakes
-/revoked.json         @vincentmakes
-/publishers/          @vincentmakes
-/extensions/          @vincentmakes
+# The main ruleset turns on "Require review from Code Owners" with 0 required approvals
+# (docs/owner-setup.md): a pull request that changes any owned path cannot be merged, by
+# anyone or by the auto-merge workflow, until the owner approves it. Submissions only touch
+# extensions/<login>/** and publishers/<login>.json, which have no owner (the last matching
+# line wins, and a line with no owner removes ownership), so the auto-merge workflow can
+# merge them once every rule check has passed.
+*               @vincentmakes
+/extensions/
+/publishers/
