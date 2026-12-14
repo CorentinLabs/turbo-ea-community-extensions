@@ -1,0 +1,36 @@
+{
+  "key": "local-hello",
+  "name": "Ticket sync connector",
+  "version": "1.0.0",
+  "vendor": "Example publisher",
+  "description": "Mirrors to-dos to an external ticket tracker and files a risk when a ticket is escalated.",
+  "core": {
+    "min": "2.244.0"
+  },
+  "sdk_version": "1.23",
+  "capabilities": [
+    "backend",
+    "frontend",
+    "content"
+  ],
+  "grants": [
+    "core.todos.write",
+    "core.events.todo",
+    "core.cards.read",
+    "core.risks.write",
+    "core.notifications.send",
+    "core.agent.tools"
+  ],
+  "backend": {
+    "entrypoint": "turbo_ext_connector:extension"
+  },
+  "frontend": {
+    "entry": "frontend/entry.js"
+  },
+  "permissions": {
+    "ext.local-hello.configure": "Configure the ticket connector"
+  },
+  "content": [
+    "content/calculations.json"
+  ]
+}

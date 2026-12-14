@@ -1,0 +1,189 @@
+"""The submission scanners' rule sets: genuinely dangerous code fails, ordinary SDK use passes.
+
+Runs Bandit and Semgrep (installed from requirements-scan.txt, as in CI) with exactly the
+settings of tools/scanners/scan-submission.sh. Skipped where they are not installed.
+"""
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = (ROOT / "tools" / "scanners" / "scan-submission.sh").read_text()
+BANDIT_TESTS = re.search(r'^BANDIT_TESTS="([^"]+)"', SCRIPT, re.M).group(1)
+CONNECTOR = ROOT / "tests" / "fixtures" / "code-connector"
+HELLO = ROOT / "tests" / "fixtures" / "code-example"
+
+DANGEROUS_PY = {
+    "eval_input.py": "eval(input())\n",
+    "exec_compiled.py": 'exec(compile(payload, "x", "exec"))\n',
+    "process.py": 'import subprocess\nsubprocess.run(["ls"])\n',
+    "system.py": 'import os\nos.system("id")\n',
+    "spawn.py": 'import os\nos.execv("/bin/sh", [])\n',
+    "unpickle.py": "import pickle\npickle.loads(data)\n",
+    "native.py": "import ctypes\nctypes.CDLL(name)\n",
+    "dynamic_import.py": "import importlib\nimportlib.import_module(name)\n",
+    "dunder_import.py": "__import__(name)\n",
+    "sys_path.py": 'import sys\nsys.path.insert(0, "/tmp/x")\n',
+    "rmtree.py": 'import shutil\nshutil.rmtree("/data")\n',
+    "write_abs.py": 'open("/etc/passwd", "w")\n',
+    "environ.py": 'import os\nos.environ["X"] = "1"\n',
+}
+DANGEROUS_JS = {
+    "eval.js": "eval(x);\n",
+    "function.js": 'new Function("return 1")();\n',
+    "remote_import.js": "import(url);\n",
+    "script.js": 'const s = document.createElement("script");\n',
+    "cookie.js": "console.log(document.cookie);\n",
+    "timer.js": 'setTimeout("alert(1)", 10);\n',
+}
+
+semgrep = pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep not installed")
+bandit = pytest.mark.skipif(shutil.which("bandit") is None, reason="bandit not installed")
+
+
+def scan_root(tmp_path, files: dict[str, str] | None = None, copy: Path | None = None) -> Path:
+    root = tmp_path / "scan"
+    target = root / "submission"
+    if copy:
+        shutil.copytree(copy, target)
+    else:
+        target.mkdir(parents=True)
+    for name, text in (files or {}).items():
+        (target / name).write_text(text)
+    (root / ".semgrepignore").write_text("")
+    return root
+
+
+def run_semgrep(root: Path) -> dict[str, set[str]]:
+    import json
+
+    r = subprocess.run(
+        [
+            "semgrep",
+            "scan",
+            "--config",
+            str(ROOT / ".semgrep"),
+            "--metrics",
+            "off",
+            "--disable-nosem",
+            "--no-git-ignore",
+            "--quiet",
+            "--json",
+            "submission",
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert r.returncode in (0, 1), r.stderr[-2000:]
+    found: dict[str, set[str]] = {}
+    for res in json.loads(r.stdout)["results"]:
+        found.setdefault(Path(res["path"]).name, set()).add(res["check_id"].rsplit(".", 1)[-1])
+    return found
+
+
+def run_bandit(root: Path) -> int:
+    return subprocess.run(
+        ["bandit", "-r", str(root / "submission"), "--ignore-nosec", "-t", BANDIT_TESTS, "-q"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    ).returncode
+
+
+@semgrep
+def test_semgrep_flags_every_dangerous_sample_and_nothing_else(tmp_path):
+    files = {
+        **DANGEROUS_PY,
+        **DANGEROUS_JS,
+        "literal.py": 'x = eval("1+1")\n',
+        "relative.js": 'import("./local.js");\n',
+    }
+    found = run_semgrep(scan_root(tmp_path, files))
+    missed = sorted((set(DANGEROUS_PY) | set(DANGEROUS_JS)) - set(found))
+    assert not missed, missed
+    assert "literal.py" not in found and "relative.js" not in found
+
+
+@semgrep
+@pytest.mark.parametrize("fixture", [CONNECTOR, HELLO], ids=["connector", "hello"])
+def test_semgrep_passes_sdk_grants_secrets_and_outbound_http(tmp_path, fixture):
+    assert run_semgrep(scan_root(tmp_path, copy=fixture)) == {}
+
+
+@semgrep
+def test_semgrep_ignores_nosemgrep_comments(tmp_path):
+    found = run_semgrep(scan_root(tmp_path, {"hidden.py": "eval(input())  # nosemgrep\n"}))
+    assert "hidden.py" in found
+
+
+@bandit
+@pytest.mark.parametrize("fixture", [CONNECTOR, HELLO], ids=["connector", "hello"])
+def test_bandit_passes_sdk_grants_secrets_and_outbound_http(tmp_path, fixture):
+    assert run_bandit(scan_root(tmp_path, copy=fixture)) == 0
+
+
+@bandit
+@pytest.mark.parametrize("name", ["eval_input.py", "process.py", "system.py", "unpickle.py"])
+def test_bandit_flags_dangerous_code_even_with_nosec(tmp_path, name):
+    text = DANGEROUS_PY[name].rstrip("\n") + "  # nosec\n"
+    assert run_bandit(scan_root(tmp_path, {name: text})) == 1
+
+
+def test_connector_fixture_uses_network_grants_and_secrets():
+    """The fixture must keep exercising what §1a allows, or the tests above prove nothing."""
+    code = "\n".join(p.read_text() for p in CONNECTOR.rglob("*.py"))
+    manifest = (CONNECTOR / "extension.json").read_text()
+    assert "httpx" in code and "get_secret" in code
+    assert manifest.count('"grants"') >= 1 and "risks.write" in manifest
+
+
+SCAN = ROOT / "tools" / "scanners" / "scan-submission.sh"
+
+
+def run_scan(*args, path=None):
+    env = {"PATH": path} if path is not None else None
+    return subprocess.run(
+        ["bash", str(SCAN), *args], capture_output=True, text=True, timeout=60, env=env
+    )
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        [str(ROOT)],
+        [str(ROOT), "/nonexistent/submission"],
+        ["/nonexistent/trusted", str(HELLO)],
+    ],
+    ids=["no-args", "one-arg", "missing-submission", "missing-trusted"],
+)
+def test_scan_fails_at_once_when_there_is_nothing_to_scan(args):
+    r = run_scan(*args)
+    assert r.returncode == 1
+    assert "::error::" in r.stdout
+    assert "gitleaks" not in r.stdout  # no scanner ran
+
+
+def test_scan_refuses_a_symlinked_submission(tmp_path):
+    link = tmp_path / "link"
+    link.symlink_to(HELLO, target_is_directory=True)
+    r = run_scan(str(ROOT), str(link))
+    assert r.returncode == 1 and "submission folder not found" in r.stdout
+
+
+def test_scan_fails_when_the_copy_fails(tmp_path):
+    # A PATH whose `cp` fails: the copy must stop the run before any scanner.
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for tool in ("mktemp", "bash"):
+        (bindir / tool).symlink_to(shutil.which(tool))
+    (bindir / "cp").write_text("#!/bin/sh\nexit 1\n")
+    (bindir / "cp").chmod(0o755)
+    r = run_scan(str(ROOT), str(HELLO), path=str(bindir))
+    assert r.returncode == 1 and "copying the submission failed" in r.stdout

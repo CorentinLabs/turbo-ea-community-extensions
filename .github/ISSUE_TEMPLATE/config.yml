@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability (private)
+    url: https://github.com/vincentmakes/turbo-ea-community-extensions/security/advisories/new
+    about: A vulnerability in an extension or in this repository's automation. Reported privately to the owner.
+  - name: Turbo EA itself
+    url: https://github.com/vincentmakes/turbo-ea/issues
+    about: Problems with Turbo EA, not with a community extension.

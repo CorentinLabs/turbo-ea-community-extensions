@@ -1,0 +1,43 @@
+# Known vulnerabilities accepted in the scanner tooling, read by OSV-Scanner (this file sits next
+# to the requirement files it applies to) and by the pip-audit step of security.yml. Each entry
+# expires: after `ignoreUntil` the finding fails the audit again and must be re-decided.
+#
+# semgrep 1.189.0 (the newest release, checked on PyPI 2026-12-14) pins mcp==1.29.0 and
+# wcmatch~=8.3, so neither can be raised without leaving semgrep. Remove these entries as soon as
+# a semgrep release allows the fixed versions, and re-compile requirements-scan.txt.
+
+# mcp: every advisory concerns MCP HTTP servers or clients (session state, redirects, token
+# audience, $ref fetching, OAuth). The pipeline never runs `semgrep mcp`; mcp is never imported.
+[[IgnoredVulns]]
+id = "GHSA-5h93-6whr-6q8j"
+ignoreUntil = 2027-03-14T00:00:00Z
+reason = "mcp is a semgrep dependency for its MCP server, which is never started here"
+
+[[IgnoredVulns]]
+id = "GHSA-84m7-p3x7-pcfv"
+ignoreUntil = 2027-03-14T00:00:00Z
+reason = "mcp is a semgrep dependency for its MCP server, which is never started here"
+
+[[IgnoredVulns]]
+id = "GHSA-qx49-fqc8-xw99"
+ignoreUntil = 2027-03-14T00:00:00Z
+reason = "mcp is a semgrep dependency for its MCP server, which is never started here"
+
+[[IgnoredVulns]]
+id = "GHSA-rwrf-2pqf-9j8j"
+ignoreUntil = 2027-03-14T00:00:00Z
+reason = "mcp is a semgrep dependency for its MCP server, which is never started here"
+
+[[IgnoredVulns]]
+id = "GHSA-w4fh-qvv9-3v23"
+ignoreUntil = 2027-03-14T00:00:00Z
+reason = "mcp is a semgrep dependency for its MCP server, which is never started here"
+
+# wcmatch: polynomial-time matching of a pattern with several `*` against a crafted name. Semgrep
+# matches paths against rule `paths:` globs and .semgrepignore; the rules in .semgrep/ declare
+# none and scan-submission.sh writes an empty .semgrepignore, so no attacker-chosen name meets a
+# many-star pattern. Even so, the job has a timeout: the worst case is a slow, failed scan.
+[[IgnoredVulns]]
+id = "GHSA-53pm-wgxf-c6qf"
+ignoreUntil = 2027-03-14T00:00:00Z
+reason = "semgrep path globs are ours; a slow match ends in the job timeout, not a pass"

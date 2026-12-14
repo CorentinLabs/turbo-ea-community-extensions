@@ -1,0 +1,27 @@
+# Dependabot: grouped monthly version updates for the tooling's pinned Python requirements
+# and for the pinned GitHub Actions. Security updates are switched on in the repository's
+# settings (docs/owner-setup.md) and are opened as soon as an advisory appears.
+#
+# The scanners built with `go install` (tools/scanners/install-go-tools.sh) are pinned in that
+# script and are bumped by hand; Dependabot does not read it.
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/tools"
+    schedule:
+      interval: "monthly"
+    groups:
+      tooling:
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(deps)"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(actions)"

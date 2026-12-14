@@ -1,0 +1,46 @@
+name: Report a listing
+description: Something is wrong with an extension in the library (spam, harmful content, broken, stolen work).
+title: "Report: "
+labels: ["report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for problems with a listing. A security vulnerability in an extension or
+        in this repository's automation is reported privately instead (see the link on the
+        previous page), never in a public issue.
+  - type: input
+    id: key
+    attributes:
+      label: Extension key
+      description: As shown in Turbo EA or in index.json, for example community-alice--iso27001-controls.
+      placeholder: community-<publisher>--<name>
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: 1.2.0
+    validations:
+      required: false
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is wrong
+      options:
+        - Spam or advertising
+        - Harmful, illegal or offensive content
+        - Malicious or deceptive behaviour
+        - It copies someone else's work or breaks its licence
+        - It is broken or does not do what it says
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: What you saw, where, and how to reproduce it. Do not paste secrets or personal data.
+    validations:
+      required: true

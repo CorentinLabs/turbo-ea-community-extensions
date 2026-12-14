@@ -1,0 +1,6 @@
+# Workflow linters (actionlint itself is built with go install: tools/scanners/install-go-tools.sh;
+# actionlint-py is an sdist whose build fetches a binary with unpinned build dependencies).
+# Regenerate: pip-compile --generate-hashes --allow-unsafe -o tools/requirements-lint.txt tools/requirements-lint.in
+# shellcheck for the run: blocks actionlint checks (same result on every runner image)
+shellcheck-py
+zizmor

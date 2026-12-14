@@ -1,0 +1,48 @@
+# Tests and lint for the repository's own tooling. Runs on every pull request (it is a
+# required check, so it must report on submissions too) and on main.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "37 5 * * 1" # weekly: also reports whether core's teax.py moved on
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install dependencies (hash-pinned)
+        run: >-
+          python -m pip install --only-binary ':all:' --require-hashes
+          -r tools/requirements.txt -r tools/requirements-dev.txt -r tools/requirements-scan.txt
+      - name: Ruff
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Vendored teax.py is unchanged
+        run: python tools/check_teax_drift.py
+      - name: Tests
+        run: python -m pytest
+      - name: Core's teax.py at the recorded commit, and on core's main
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: python tools/check_teax_drift.py --online --latest

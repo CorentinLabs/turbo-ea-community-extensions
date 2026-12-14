@@ -1,0 +1,5 @@
+# Tests and lint for tools/.
+# Regenerate: pip-compile --generate-hashes --allow-unsafe -o tools/requirements-dev.txt tools/requirements-dev.in
+-c requirements.txt
+pytest
+ruff

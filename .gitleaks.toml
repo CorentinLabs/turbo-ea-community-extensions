@@ -1,0 +1,11 @@
+# gitleaks configuration: used for this repository (Secret scan job) and for every
+# submission (Submission scanners job, which passes this file explicitly so a submission can
+# never bring its own allowlist).
+#
+# The default rule set is extended, never replaced. Add an allowlist entry only for one known
+# non-secret, by exact value, with a reason. A real credential is rotated, never allowlisted.
+
+title = "Turbo EA community extensions"
+
+[extend]
+useDefault = true

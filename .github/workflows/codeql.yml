@@ -1,0 +1,58 @@
+# CodeQL on the repository: the tooling's Python, every submission's Python, and the
+# workflows themselves (actions). On a pull request the results gate through
+# `community.cli sarif-gate` (level error, or security-severity >= 4.0), which also works
+# for pull requests from forks, whose read-only token cannot upload results. On main and on
+# the weekly run the results are uploaded to the Security tab.
+name: CodeQL
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "43 3 * * 4"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write # upload on main / schedule
+      actions: read # CodeQL reads the workflow run it belongs to
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, actions]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Initialise CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+      - name: Analyse
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
+          output: sarif-results
+          upload: ${{ github.event_name == 'pull_request' && 'never' || 'always' }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Gate on findings
+        env:
+          PYTHONPATH: tools
+        run: python -P -m community.cli sarif-gate sarif-results

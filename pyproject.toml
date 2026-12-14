@@ -1,0 +1,26 @@
+# Configuration for the repository's own tooling (tools/ and tests/). Extensions under
+# extensions/ are data to these tools and are excluded from lint and tests.
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+extend-exclude = ["extensions", "tests/fixtures", "tools/teax.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "B", "UP", "S"]
+ignore = [
+    "S101",  # assert is how pytest asserts
+    "S603",  # subprocess with fixed argument lists (git, teax) is the point
+    "S607",  # "git" from PATH on the runner
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106", "S108", "S311"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["community"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tools"]
+addopts = "-q --strict-markers"

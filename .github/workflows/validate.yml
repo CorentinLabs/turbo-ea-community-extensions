@@ -1,0 +1,111 @@
+# Validate a pull request against the library's rules.
+#
+# Runs on `pull_request` (never `pull_request_target`): the token is read-only, no secret is
+# available, and a pull request from a fork gets exactly the same treatment. The validators
+# come from the BASE revision (`trusted/`); the pull request's files are checked out beside
+# them (`pr/`) and only ever read as data. Nothing in `pr/` is imported, installed, built or
+# executed.
+name: Validate submission
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: validate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  rules:
+    name: Submission rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read # the pull request's file list, and the author's other pull requests
+    steps:
+      - name: Check out the validators (base revision)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          persist-credentials: false
+      - name: Check out the pull request's files (read as data only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the validators' dependencies (hash-pinned)
+        run: python -m pip install --only-binary ':all:' --require-hashes --no-deps -r trusted/tools/requirements.txt
+      - name: Validate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: trusted/tools
+        run: >-
+          python -P -m community.cli validate-pr
+          --trusted trusted --pr pr --event "$GITHUB_EVENT_PATH"
+
+  scanners:
+    name: Submission scanners
+    # Only after the rules passed: they refuse hidden files, symbolic links and anything
+    # outside the author's folder, so no scanner configuration can come from the PR.
+    needs: rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the scanners' configuration (base revision)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          persist-credentials: false
+      - name: Check out the pull request's files (read as data only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          persist-credentials: false
+      - name: Find the submission folder
+        id: target
+        env:
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          login="$(printf '%s' "$AUTHOR" | tr '[:upper:]' '[:lower:]')"
+          dir=""
+          if [[ "$login" =~ ^[a-z0-9-]{1,39}$ ]] && [ -d "pr/extensions/$login" ]; then
+            dir="pr/extensions/$login"
+          fi
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          if [ -z "$dir" ]; then echo "No submission folder: nothing to scan."; fi
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.target.outputs.dir != ''
+        with:
+          python-version: "3.13"
+      - name: Install Bandit and Semgrep (hash-pinned)
+        if: steps.target.outputs.dir != ''
+        run: python -m pip install --only-binary ':all:' --require-hashes -r trusted/tools/requirements-scan.txt
+      - name: Install gitleaks and OSV-Scanner (go install, checksum-database verified)
+        if: steps.target.outputs.dir != ''
+        run: bash trusted/tools/scanners/install-go-tools.sh gitleaks osv-scanner
+      - name: Install ClamAV and fetch its signatures
+        if: steps.target.outputs.dir != ''
+        # TODO(owner): pin. Ubuntu's archive is signed, but the package version follows the
+        # runner image; the signature database is whatever freshclam fetches today.
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clamav
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam --quiet
+      - name: Scan
+        if: steps.target.outputs.dir != ''
+        env:
+          TARGET: ${{ steps.target.outputs.dir }}
+        run: bash trusted/tools/scanners/scan-submission.sh trusted "$TARGET"

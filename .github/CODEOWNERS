@@ -1,0 +1,12 @@
+# Every path is owned by the repository owner. Review requests go to them for everything.
+#
+# Submissions (extensions/<login>/** and publishers/<login>.json changed by <login> alone)
+# are still merged without an approval by the auto-merge workflow: branch protection does
+# not require a code-owner review (docs/owner-setup.md explains why), and anything that is
+# not a pure submission is never merged automatically, so the owner merges it by hand.
+*                     @vincentmakes
+/.github/             @vincentmakes
+/tools/               @vincentmakes
+/revoked.json         @vincentmakes
+/publishers/          @vincentmakes
+/extensions/          @vincentmakes

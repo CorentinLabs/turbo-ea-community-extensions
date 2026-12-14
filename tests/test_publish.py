@@ -1,0 +1,437 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from conftest import (
+    NOW,
+    FakePyPI,
+    keypair,
+    make_code_extension,
+    make_data_extension,
+    set_manifest,
+    write_publisher,
+)
+
+from community.publish import publish
+from community.teaxlib import TEAX_PATH
+
+H72 = timedelta(hours=72)
+
+
+def git(repo, *args, when=None, author_when=None):
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", HOME=str(repo.parent))
+    env.update(
+        GIT_AUTHOR_NAME="a",
+        GIT_AUTHOR_EMAIL="a@example.invalid",
+        GIT_COMMITTER_NAME="GitHub",
+        GIT_COMMITTER_EMAIL="noreply@github.com",
+    )
+    if when is not None:
+        stamp = when.strftime("%Y-%m-%dT%H:%M:%S+0000")
+        env["GIT_COMMITTER_DATE"] = stamp
+        env["GIT_AUTHOR_DATE"] = (author_when or when).strftime("%Y-%m-%dT%H:%M:%S+0000")
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, env=env
+    ).stdout
+
+
+def commit(repo, when, author_when=None, message="change"):
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", message, when=when, author_when=author_when)
+
+
+@pytest.fixture
+def world(tmp_path):
+    repo = tmp_path / "main"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "revoked.json").write_text('{"extensions": [], "publishers": []}\n')
+    commit(repo, NOW - timedelta(days=30), message="init")
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    community = keypair()
+    return repo, dist, community
+
+
+def run(world, *, signing=True, public=None, now=NOW):
+    repo, dist, (priv, pub) = world
+    return publish(
+        repo,
+        dist,
+        now,
+        signing_key=priv if signing else None,
+        public_key=public,
+        package_index=FakePyPI(),
+    )
+
+
+def index(world):
+    return json.loads((world[1] / "index.json").read_text())
+
+
+def add_data(world, when, login="alice", uid=101, name="cloud-principles", author_when=None):
+    repo = world[0]
+    write_publisher(repo, login, uid)
+    ext = make_data_extension(repo, login, name)
+    commit(repo, when, author_when=author_when)
+    return ext
+
+
+def teax_verify(bundle: Path, pub: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-I", str(TEAX_PATH), "verify", str(bundle), "--pubkey", pub],
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_data_extension_published_after_72_hours_and_verifies(world):
+    add_data(world, NOW - H72)
+    result = run(world)
+    assert result.errors == [] and result.changed
+    idx = index(world)
+    assert idx["format"] == "turbo-ea-community-extensions-index" and idx["format_version"] == 1
+    (entry,) = idx["extensions"]
+    assert entry["key"] == "community-alice--cloud-principles"
+    assert entry["tier"] == "data" and entry["publisher"] == "alice"
+    assert entry["publisher_key"] is None and entry["core_min"] == "2.244.0"
+    assert entry["capabilities"] == ["content"] and len(entry["summary"]) <= 160
+    bundle = world[1] / "bundles" / entry["key"] / f"{entry['key']}-1.0.0.teax"
+    data = bundle.read_bytes()
+    import hashlib
+
+    assert entry["sha256"] == hashlib.sha256(data).hexdigest() and entry["size"] == len(data)
+    check = teax_verify(bundle, world[2][1])
+    assert check.returncode == 0, check.stderr
+    assert idx["revoked"] == [] and idx["revoked_publishers"] == []
+
+
+def test_71h59m_is_not_enough(world):
+    add_data(world, NOW - H72 + timedelta(minutes=1))
+    result = run(world)
+    assert index(world)["extensions"] == []
+    assert any("waiting" in n for n in result.notices)
+
+
+def test_author_date_is_ignored_committer_date_counts(world):
+    add_data(world, NOW - timedelta(hours=1), author_when=NOW - timedelta(days=30))
+    run(world)
+    assert index(world)["extensions"] == []
+
+
+def test_revoked_extension_and_publisher_are_left_out_but_listed(world):
+    add_data(world, NOW - H72 * 2)
+    add_data(world, NOW - H72 * 2, login="mallory", uid=666, name="spam-pack")
+    set_manifest(world[0] / "extensions/mallory/spam-pack", name="Spam pack")
+    commit(world[0], NOW - H72 * 2)
+    (world[0] / "revoked.json").write_text(
+        json.dumps(
+            {
+                "extensions": [
+                    {
+                        "key": "community-alice--cloud-principles",
+                        "versions": ["1.0.0"],
+                        "reason": "Broken rows.",
+                        "revoked_at": "2026-12-14T10:00:00Z",
+                    }
+                ],
+                "publishers": [
+                    {
+                        "publisher": "mallory",
+                        "reason": "Spam.",
+                        "revoked_at": "2026-12-14T10:00:00Z",
+                    }
+                ],
+            }
+        )
+    )
+    commit(world[0], NOW - timedelta(minutes=5))
+    run(world)
+    idx = index(world)
+    assert idx["extensions"] == []
+    assert idx["revoked"][0]["key"] == "community-alice--cloud-principles"
+    assert idx["revoked_publishers"][0]["publisher"] == "mallory"
+
+
+def test_revocation_removes_an_already_published_entry(world):
+    add_data(world, NOW - H72)
+    run(world)
+    assert len(index(world)["extensions"]) == 1
+    (world[0] / "revoked.json").write_text(
+        json.dumps(
+            {
+                "extensions": [],
+                "publishers": [
+                    {
+                        "publisher": "alice",
+                        "reason": "Account compromised.",
+                        "revoked_at": "2026-12-14T11:00:00Z",
+                    }
+                ],
+            }
+        )
+    )
+    commit(world[0], NOW)
+    result = run(world)
+    assert result.changed and index(world)["extensions"] == []
+
+
+def add_code(world, when, author_keys, login="bob", uid=202):
+    repo = world[0]
+    write_publisher(repo, login, uid, author_keys[1])
+    ext = make_code_extension(repo, login, author_keys[0])
+    commit(repo, when)
+    return ext
+
+
+def test_missing_secret_publishes_code_and_revocations_but_skips_data(world):
+    add_data(world, NOW - H72)
+    author = keypair()
+    ext = add_code(world, NOW - H72, author)
+    result = run(world, signing=False)
+    idx = index(world)
+    keys = [e["key"] for e in idx["extensions"]]
+    assert keys == ["local-bob--hello"]
+    assert any("COMMUNITY_SIGNING_KEY" in n for n in result.notices)
+    (entry,) = idx["extensions"]
+    assert entry["tier"] == "code" and entry["publisher_key"] == author[1]
+    published = world[1] / "bundles/local-bob--hello/local-bob--hello-1.0.0.teax"
+    assert published.read_bytes() == (ext / "dist/local-bob--hello-1.0.0.teax").read_bytes()
+    assert teax_verify(published, author[1]).returncode == 0
+
+
+def test_code_bundle_is_never_rewritten(world):
+    author = keypair()
+    add_code(world, NOW - H72, author)
+    target = world[1] / "bundles/local-bob--hello/local-bob--hello-1.0.0.teax"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"previously published bytes")
+    result = run(world)
+    assert result.errors == [] and any("immutable" in e for e in result.skipped)
+    assert target.read_bytes() == b"previously published bytes"
+
+
+def test_new_version_waits_and_previous_version_stays_listed(world):
+    ext = add_data(world, NOW - H72 * 2)
+    run(world, now=NOW - H72)
+    assert index(world)["extensions"][0]["version"] == "1.0.0"
+    set_manifest(ext, version="1.1.0", description="More principles for cloud workloads.")
+    (ext / "CHANGELOG.md").write_text("## [1.1.0] - 2026-12-14\n- more\n")
+    commit(world[0], NOW - timedelta(hours=1))
+    result = run(world)
+    assert index(world)["extensions"][0]["version"] == "1.0.0"
+    assert any("keeping published version 1.0.0" in n for n in result.notices)
+    run(world, now=NOW + H72)
+    assert index(world)["extensions"][0]["version"] == "1.1.0"
+
+
+def test_first_listing_keeps_a_name_the_second_cannot_take(world):
+    add_data(world, NOW - H72 * 3)
+    add_data(world, NOW - H72 * 2, login="carol", uid=303)
+    result = run(world)
+    assert [e["key"] for e in index(world)["extensions"]] == ["community-alice--cloud-principles"]
+    assert any("name already used" in n for n in result.notices)
+
+
+def test_unchanged_index_is_not_rewritten(world):
+    add_data(world, NOW - H72)
+    run(world)
+    before = (world[1] / "index.json").read_text()
+    result = run(world, now=NOW + timedelta(hours=1))
+    assert not result.changed and (world[1] / "index.json").read_text() == before
+
+
+def test_data_bundle_already_published_is_kept_without_the_secret(world):
+    add_data(world, NOW - H72)
+    run(world)
+    result = run(world, signing=False, now=NOW + timedelta(hours=1))
+    assert not result.changed and len(index(world)["extensions"]) == 1
+
+
+def test_same_version_with_changed_content_is_skipped_and_kept(world):
+    ext = add_data(world, NOW - H72 * 2)
+    run(world)
+    payload = json.loads((ext / "content/principles.json").read_text())
+    payload["Principles"][0]["title"] = "Changed without a new version"
+    (ext / "content/principles.json").write_text(json.dumps(payload))
+    commit(world[0], NOW - H72)
+    before = index(world)["extensions"]
+    result = run(world, now=NOW + timedelta(hours=1))
+    assert result.errors == [] and any("immutable" in e for e in result.skipped)
+    assert index(world)["extensions"] == before  # the published entry stays as it was
+
+
+def test_invalid_revoked_json_publishes_nothing(world):
+    add_data(world, NOW - H72)
+    (world[0] / "revoked.json").write_text("{}")
+    commit(world[0], NOW - H72)
+    result = run(world)
+    assert result.errors and not (world[1] / "index.json").exists()
+
+
+def test_signing_key_must_match_the_recorded_public_key(world):
+    add_data(world, NOW - H72)
+    result = run(world, public=keypair()[1])
+    assert any("does not match" in e for e in result.errors)
+
+
+def test_invalid_extension_is_not_published(world):
+    ext = add_data(world, NOW - H72)
+    (ext / "LICENSE").unlink()
+    commit(world[0], NOW - H72)
+    run(world)
+    assert index(world)["extensions"] == []
+
+
+# --- failure handling: skip one extension, or fail the run and write nothing -------------
+
+
+def test_one_extension_that_fails_to_build_is_skipped_and_the_others_publish(world, monkeypatch):
+    from community import publish as pub
+
+    add_data(world, NOW - H72)
+    author = keypair()
+    add_code(world, NOW - H72, author)
+    real = pub._code_bundle
+
+    def explode(ext, target, result):
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(pub, "_code_bundle", explode)
+    result = run(world)
+    monkeypatch.setattr(pub, "_code_bundle", real)
+    assert result.errors == [] and result.changed
+    assert any("local-bob--hello" in s and "disk on fire" in s for s in result.skipped)
+    assert [e["key"] for e in index(world)["extensions"]] == ["community-alice--cloud-principles"]
+
+
+def test_validation_crash_in_one_extension_is_a_skip(world, monkeypatch):
+    from community import publish as pub
+
+    add_data(world, NOW - H72)
+    add_data(world, NOW - H72, login="carol", uid=303, name="other")
+    real = pub.validate_extension
+
+    def flaky(ext_dir, login, *a, **k):
+        if login == "carol":
+            raise ValueError("unreadable")
+        return real(ext_dir, login, *a, **k)
+
+    monkeypatch.setattr(pub, "validate_extension", flaky)
+    result = run(world)
+    assert result.errors == []
+    assert any("extensions/carol/other" in s for s in result.skipped)
+    assert [e["key"] for e in index(world)["extensions"]] == ["community-alice--cloud-principles"]
+
+
+def test_unreadable_history_fails_the_run_and_writes_nothing(world):
+    add_data(world, NOW - H72)
+    shutil.rmtree(world[0] / ".git")
+    result = run(world)
+    assert any("history" in e for e in result.errors) and not result.changed
+    assert list(world[1].iterdir()) == []
+
+
+def test_invalid_revocations_leave_the_previous_index_untouched(world):
+    add_data(world, NOW - H72)
+    run(world)
+    before = (world[1] / "index.json").read_bytes()
+    (world[0] / "revoked.json").write_text("{}")
+    commit(world[0], NOW)
+    result = run(world, now=NOW + timedelta(hours=1))
+    assert result.errors and not result.changed
+    assert (world[1] / "index.json").read_bytes() == before
+
+
+def test_index_never_points_at_a_bundle_that_is_not_on_disk(world, monkeypatch):
+    from community import publish as pub
+
+    add_data(world, NOW - H72)
+
+    def write_nothing(path, data):
+        if path.name != "index.json":
+            return  # the bundle "write" silently loses the file
+        raise AssertionError("index.json must not be written")
+
+    monkeypatch.setattr(pub, "write_atomic", write_nothing)
+    result = run(world)
+    assert any("not on disk" in e for e in result.errors)
+    assert not (world[1] / "index.json").exists()
+
+
+def test_writes_are_atomic_and_leave_no_temporary_files(world, monkeypatch):
+    from community import publish as pub
+
+    add_data(world, NOW - H72)
+    author = keypair()
+    add_code(world, NOW - H72, author)
+    replaced = []
+    real_replace = os.replace
+
+    def spy(src, dst):
+        replaced.append((Path(src).parent, Path(dst)))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(pub.os, "replace", spy)
+    run(world)
+    names = [dst.name for _, dst in replaced]
+    assert names[-1] == "index.json"  # the index goes last, after every bundle
+    assert all(parent == dst.parent for parent, dst in replaced)  # same folder
+    assert not [p for p in world[1].rglob("*") if p.name.endswith(".tmp")]
+
+
+def test_failed_write_removes_its_temporary_file(tmp_path, monkeypatch):
+    from community import publish as pub
+
+    def boom(src, dst):
+        raise OSError("no space")
+
+    monkeypatch.setattr(pub.os, "replace", boom)
+    with pytest.raises(OSError):
+        pub.write_atomic(tmp_path / "index.json", b"{}")
+    assert list(tmp_path.iterdir()) == []
+
+
+def cli_publish(world, flag, env_key=True):
+    from community import cli
+
+    env_before = os.environ.get("COMMUNITY_SIGNING_KEY")
+    if env_key:
+        os.environ["COMMUNITY_SIGNING_KEY"] = world[2][0]
+    try:
+        return cli.main(
+            [
+                "publish",
+                "--repo",
+                str(world[0]),
+                "--dist",
+                str(world[1]),
+                "--changed-flag",
+                str(flag),
+            ]
+        )
+    finally:
+        os.environ.pop("COMMUNITY_SIGNING_KEY", None)
+        if env_before is not None:
+            os.environ["COMMUNITY_SIGNING_KEY"] = env_before
+
+
+def test_cli_exit_code_and_changed_flag(world, tmp_path, monkeypatch, capsys):
+    from community import cli
+    from community import publish as pub
+
+    monkeypatch.setattr(pub, "read_public_key_file", lambda path: None)
+    monkeypatch.setattr(cli, "HttpPyPI", FakePyPI)
+    add_data(world, NOW - H72 * 2)
+    flag = tmp_path / "changed"
+    assert cli_publish(world, flag) == 0 and flag.read_text() == "true"
+    assert cli_publish(world, flag) == 0 and flag.read_text() == "false"
+    (world[0] / "revoked.json").write_text("{}")
+    commit(world[0], NOW)
+    assert cli_publish(world, flag) == 1 and flag.read_text() == "false"
+    assert "::error::" in capsys.readouterr().out

@@ -1,0 +1,5 @@
+# Scanners run on submissions and on this repository.
+# Regenerate: pip-compile --generate-hashes --allow-unsafe -o tools/requirements-scan.txt tools/requirements-scan.in
+bandit
+semgrep
+pip-audit

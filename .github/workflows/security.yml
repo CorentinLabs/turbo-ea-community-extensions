@@ -1,0 +1,99 @@
+# Security scanners on the repository itself. All three jobs gate (required checks).
+name: Security
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 2"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks (go install, checksum-database verified)
+        run: bash tools/scanners/install-go-tools.sh gitleaks
+      - name: Scan the commits of this change (pull request) or the whole history
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ]; then
+            range="$BASE_SHA..$HEAD_SHA"
+          else
+            range="HEAD"
+          fi
+          gitleaks git . --config .gitleaks.toml --log-opts="$range" \
+            --redact --no-banner --exit-code 1
+
+  dependencies:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install pip-audit and Bandit (hash-pinned)
+        run: python -m pip install --only-binary ':all:' --require-hashes -r tools/requirements-scan.txt
+      - name: pip-audit on every pinned requirements file
+        # Accepted findings (with reasons and an expiry) live in tools/osv-scanner.toml, shared
+        # with OSV-Scanner below; expired entries are left out and fail again.
+        run: |
+          read -r -a ignores <<< "$(python -I tools/scanners/audit_ignores.py tools/osv-scanner.toml)"
+          for f in tools/requirements*.txt; do
+            echo "== $f"
+            pip-audit --strict --desc --disable-pip --require-hashes -r "$f" "${ignores[@]}"
+          done
+      - name: Bandit on the tooling
+        run: bandit -q -r tools -x tools/teax.py -ll -ii
+      - name: Install OSV-Scanner (go install, checksum-database verified)
+        run: bash tools/scanners/install-go-tools.sh osv-scanner
+      - name: OSV-Scanner on the tooling's lockfiles
+        run: osv-scanner scan source --recursive tools
+
+  workflows:
+    name: Workflow lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install zizmor and shellcheck (hash-pinned)
+        run: python -m pip install --only-binary ':all:' --require-hashes -r tools/requirements-lint.txt
+      - name: Install actionlint (go install, checksum-database verified)
+        run: bash tools/scanners/install-go-tools.sh actionlint
+      - name: actionlint
+        run: actionlint -color
+      - name: zizmor
+        run: zizmor --offline --min-severity low .github/workflows
+      - name: shellcheck on the scanner scripts
+        run: shellcheck tools/scanners/*.sh

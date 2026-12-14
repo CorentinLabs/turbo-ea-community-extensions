@@ -1,0 +1,48 @@
+# OpenSSF Scorecard: weekly, informational (not a required check). Results go to the
+# Security tab.
+#
+# TODO(owner): pin ossf/scorecard-action to a commit SHA and use it instead of the CLI; it
+# could not be pinned verifiably when this was written (no SHA available in core's
+# workflows). The CLI is built with `go install` at a pinned version instead, which does not
+# publish to the public Scorecard API (no badge).
+name: Scorecard
+
+on:
+  schedule:
+    - cron: "29 6 * * 0"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: scorecard
+  cancel-in-progress: true
+
+jobs:
+  scorecard:
+    name: Scorecard
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write # upload the SARIF results
+      actions: read # Scorecard checks: CI and workflow settings
+      checks: read # Scorecard checks: CI tests
+      pull-requests: read # Scorecard checks: code review
+      issues: read # Scorecard checks: maintained
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Scorecard (go install, checksum-database verified)
+        run: bash tools/scanners/install-go-tools.sh scorecard
+      - name: Run Scorecard
+        env:
+          GITHUB_AUTH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: scorecard --repo="github.com/$REPO" --format=sarif --show-details > scorecard.sarif
+      - name: Upload to the Security tab
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: scorecard.sarif
+          category: scorecard

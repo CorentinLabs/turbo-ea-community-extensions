@@ -1,0 +1,3 @@
+# Runtime dependencies of tools/ (validators, publisher). Keep this minimal.
+# Regenerate: pip-compile --generate-hashes --allow-unsafe -o tools/requirements.txt tools/requirements.in
+cryptography

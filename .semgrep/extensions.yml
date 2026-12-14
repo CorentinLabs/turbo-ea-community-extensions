@@ -1,0 +1,157 @@
+# Semgrep rules run on every submitted extension (Submission scanners job).
+#
+# They flag genuinely dangerous code only. Using the SDK, any manifest grant, stored secrets
+# (ctx.get_secret) or outbound HTTP (httpx, requests, urllib, fetch) is what an extension is
+# for, and is never flagged here (community contract §1a). Every rule is ERROR and gates.
+# Suppression comments (nosemgrep) in a submission are ignored: the job runs --disable-nosem.
+rules:
+  # ---- Python --------------------------------------------------------------------------
+  - id: py-eval-exec-dynamic
+    languages: [python]
+    severity: ERROR
+    message: eval/exec/compile of a string built at run time can run anything.
+    patterns:
+      - pattern-either:
+          - pattern: eval(...)
+          - pattern: exec(...)
+          - pattern: compile(...)
+          - pattern: builtins.eval(...)
+          - pattern: builtins.exec(...)
+      - pattern-not: eval("...")
+      - pattern-not: exec("...")
+
+  - id: py-subprocess
+    languages: [python]
+    severity: ERROR
+    message: Starting processes from inside the Turbo EA backend is not allowed.
+    pattern-either:
+      - pattern: subprocess.$F(...)
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+      - pattern: os.posix_spawn(...)
+      - pattern: os.posix_spawnp(...)
+      - pattern: os.fork(...)
+      - pattern: os.forkpty(...)
+      - pattern: pty.spawn(...)
+      - pattern: asyncio.create_subprocess_exec(...)
+      - pattern: asyncio.create_subprocess_shell(...)
+      - pattern-regex: \bos\.(exec|spawn)[a-z]*\s*\(
+
+  - id: py-native-code
+    languages: [python]
+    severity: ERROR
+    message: Loading native code (ctypes, cffi) is not allowed.
+    pattern-either:
+      - pattern: import ctypes
+      - pattern: import ctypes.$X
+      - pattern: from ctypes import $X
+      - pattern: import cffi
+      - pattern: from cffi import $X
+      - pattern: import _ctypes
+
+  - id: py-unsafe-deserialisation
+    languages: [python]
+    severity: ERROR
+    message: pickle / marshal / shelve / unsafe YAML can execute code while loading data.
+    pattern-either:
+      - pattern: pickle.load(...)
+      - pattern: pickle.loads(...)
+      - pattern: pickle.Unpickler(...)
+      - pattern: cPickle.loads(...)
+      - pattern: marshal.load(...)
+      - pattern: marshal.loads(...)
+      - pattern: shelve.open(...)
+      - pattern: dill.loads(...)
+      - pattern: jsonpickle.decode(...)
+      - pattern: yaml.unsafe_load(...)
+      - pattern: yaml.full_load(...)
+      - patterns:
+          - pattern: yaml.load(...)
+          - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
+          - pattern-not: yaml.load(..., Loader=SafeLoader, ...)
+          - pattern-not: yaml.load(..., Loader=yaml.CSafeLoader, ...)
+
+  - id: py-dynamic-import
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A dynamic import hides what the extension loads from `teax lint`'s SDK-only import check.
+    pattern-either:
+      - patterns:
+          - pattern: __import__($X, ...)
+          - pattern-not: __import__("...", ...)
+      - patterns:
+          - pattern: importlib.import_module($X, ...)
+          - pattern-not: importlib.import_module("...", ...)
+      - pattern: importlib.util.spec_from_file_location(...)
+      - pattern: importlib.machinery.SourceFileLoader(...)
+      - pattern: zipimport.zipimporter(...)
+      - pattern: sys.modules[$K] = $V
+      - pattern: sys.path.append(...)
+      - pattern: sys.path.insert(...)
+      - pattern: sys.meta_path.$F(...)
+      - pattern: getattr(__builtins__, ...)
+      - pattern: getattr(builtins, ...)
+
+  - id: py-write-outside-own-area
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Writing to absolute paths, changing permissions, deleting trees or rewriting the
+      process environment reaches outside the extension's own area.
+    pattern-either:
+      - pattern: shutil.rmtree(...)
+      - pattern: os.chmod(...)
+      - pattern: os.chown(...)
+      - pattern: os.chdir(...)
+      - pattern: os.environ[$K] = $V
+      - pattern: os.environ.update(...)
+      - pattern: os.putenv(...)
+      - pattern: open("=~/^\//", "=~/[wax+]/", ...)
+      - pattern: open("=~/^\//", mode="=~/[wax+]/", ...)
+      - pattern: pathlib.Path("=~/^\//").$W(...)
+      - pattern: Path("=~/^\//").$W(...)
+
+  # ---- JavaScript ----------------------------------------------------------------------
+  - id: js-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: eval / new Function / string timers run strings as code.
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+      - pattern: Function(...)
+      - pattern: window.eval(...)
+      - pattern: setTimeout("...", ...)
+      - pattern: setInterval("...", ...)
+
+  - id: js-remote-or-dynamic-code
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Loading code at run time (dynamic import, script elements, WebAssembly, workers from a
+      URL) bypasses the signed bundle.
+    pattern-either:
+      - patterns:
+          - pattern: import($X)
+          - pattern-not: import("=~/^\.{1,2}\//")
+      - pattern: document.createElement("script")
+      - pattern: document.createElement('script')
+      - pattern: document.write(...)
+      - pattern: document.writeln(...)
+      - pattern: WebAssembly.instantiate(...)
+      - pattern: WebAssembly.instantiateStreaming(...)
+      - pattern: WebAssembly.compile(...)
+      - pattern: new Worker(...)
+      - pattern: new SharedWorker(...)
+      - pattern: importScripts(...)
+      - pattern: navigator.serviceWorker.register(...)
+
+  - id: js-session-theft
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Reading cookies or another origin's credentials is not what an extension needs.
+    pattern-either:
+      - pattern: document.cookie
+      - pattern: require("child_process")
+      - pattern: require('child_process')

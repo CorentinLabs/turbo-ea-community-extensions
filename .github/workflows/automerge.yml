@@ -1,0 +1,56 @@
+# Merge submission pull requests that passed every required check.
+#
+# Trigger choice: `workflow_run` (after each required workflow finishes), plus a schedule as a
+# safety net. Both run THIS file from the default branch with a write token, and neither
+# checks out a pull request: the job reads `main` (for the recorded publisher ids) and asks
+# the API for everything else. Nothing from the triggering event is used, not even the head
+# SHA, so a fork cannot steer it. `pull_request_target` was not chosen: it fires when a pull
+# request is opened or pushed, before any check has run, so it would have to poll, and it is
+# the trigger most often misused to run fork code with secrets.
+#
+# The merge is a squash with the head commit pinned (`sha`): if anything was pushed after
+# the checks ran, GitHub refuses the merge. Eligibility is in tools/community/automerge.py.
+name: Auto-merge submissions
+
+on:
+  # zizmor: ignore[dangerous-triggers] -- no pull request content is checked out or run;
+  # eligibility is re-derived from the API (see the header and automerge.py).
+  workflow_run:
+    workflows: ["Validate submission", "CI", "Security", "CodeQL"]
+    types: [completed]
+  schedule:
+    - cron: "11,41 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: automerge
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    name: Merge eligible submissions
+    if: github.repository == 'vincentmakes/turbo-ea-community-extensions'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the merge itself
+      pull-requests: write # the merge itself
+      checks: read # required checks on the head commit
+      actions: read # which workflow produced each check
+    steps:
+      - name: Check out main (tools and publisher records only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # No dependency is installed: the auto-merge code uses the standard library only.
+      - name: Merge eligible pull requests
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: tools
+        run: python -P -m community.cli automerge --main .

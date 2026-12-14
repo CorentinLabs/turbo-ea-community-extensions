@@ -1,0 +1,10 @@
+{
+  "Surveys": [
+    {
+      "name": "Ticket owner check",
+      "description": "Confirm the ticket owner of each application.",
+      "target_type_key": "Application",
+      "status": "draft"
+    }
+  ]
+}
