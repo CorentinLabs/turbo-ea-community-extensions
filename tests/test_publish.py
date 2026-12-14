@@ -601,3 +601,14 @@ def test_full_index_keeps_listed_entries_and_refuses_new_ones_loudly(world, monk
     result = run(world)
     assert [e["key"] for e in index(world)["extensions"]] == ["community-zed--zzz"]
     assert any("index is full" in s for s in result.skipped)
+
+
+def test_data_bundle_over_cores_catalogue_cap_is_not_listed(world, monkeypatch):
+    from community import publish as pub
+
+    add_data(world, NOW - H72)
+    monkeypatch.setattr(pub, "MAX_DATA_BUNDLE_BYTES", 100)
+    result = run(world)
+    assert index(world)["extensions"] == []
+    assert any("at most 100 bytes" in s for s in result.skipped)
+    assert not list(world[1].rglob("*.teax"))

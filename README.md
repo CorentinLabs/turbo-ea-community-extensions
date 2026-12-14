@@ -18,7 +18,7 @@ instances read the published list and let an administrator install from it.
 | What it may contain | Content-pack data (card types, relation types, principles, regulations, tags, cards, relations…) and extra card fields of built-in field types. No code, no calculations, no surveys, no logo. | Anything a Turbo EA extension can contain: backend code, UI code, every SDK grant, jobs, outbound HTTP, secrets, every content sheet, a logo. |
 | Who signs the bundle | This repository's pipeline, with the community key, after a 72-hour wait | The publisher, with their own key, on their own machine |
 | What an instance needs | Nothing beyond a Turbo EA release that ships the community public key | The operator adds the publisher's public key to `EXTENSION_LOCAL_PUBLIC_KEYS` |
-| How Turbo EA applies it | Append-only: it never changes a row that already exists | Like any self-built extension |
+| How Turbo EA applies it | Append-only: it never changes a row that already exists, and the pack's links (relations, tags, child cards) may only point at what the same pack version creates. Added card fields are `comm_…`, never required and never count in data quality; principles arrive inactive and regulations disabled until an administrator switches them on; updates send users no notification | Like any self-built extension |
 
 `<publisher>` is the publisher's GitHub login in lower case. An extension belongs to the GitHub
 account that first submitted it, for good: only that account can publish updates.
@@ -26,8 +26,10 @@ account that first submitted it, for good: only that account can publish updates
 ### Why data extensions are safe to sign automatically
 
 Turbo EA refuses any code, any grant and any non-data file in a `community-*` bundle, at
-install and again at every start, and applies its data without overwriting anything. So even
-if this repository's pipeline or its signing key were compromised, the worst a community
+install and again at every start, and applies its data without overwriting or linking to
+anything already there (the full list is in
+[CONTRIBUTING.md](CONTRIBUTING.md#what-a-data-extension-may-do)). So even if this
+repository's pipeline or its signing key were compromised, the worst a community
 bundle could do is add rows an administrator did not want; it cannot run code on an instance.
 That is what lets this repository sign data extensions without a human approving each one.
 

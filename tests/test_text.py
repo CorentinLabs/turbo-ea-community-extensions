@@ -67,9 +67,24 @@ def test_url_markdown_and_html_in_description_are_refused():
         assert listing_problems(manifest(description=text)), text
 
 
-def test_description_keeps_persian_joiners_and_arabic_marks():
+def test_listing_text_refuses_joiners_and_marks_that_turbo_ea_hides():
+    # Turbo EA's catalogue drops an entry whose text carries a zero-width joiner or a
+    # directional mark, so listing text refuses them; text inside a pack keeps them.
     text = "می‌خواهم ‏مرحبا"
-    assert listing_problems(manifest(description=text)) == []
+    assert listing_problems(manifest(description=text))
+    assert listing_problems(manifest(description="مرحبا بالعالم")) == []
+    assert content_text_problems("c", {"a": text}) == []
+
+
+def test_listing_text_must_be_trimmed():
+    for text in (" lead", "trail ", "trail\n"):
+        assert any("leading or trailing" in p for p in listing_problems(manifest(description=text)))
+
+
+def test_data_description_is_one_line():
+    m = manifest(description="One.\nTwo.")
+    assert listing_problems(m) == []
+    assert any("single line" in p for p in listing_problems(m, multiline_description=False))
 
 
 def test_description_refuses_isolates():

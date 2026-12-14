@@ -28,7 +28,6 @@ from community.limits import (
     MAX_CODE_FILE_BYTES,
     MAX_CODE_SOURCE_BYTES,
     MAX_CONTENT_FILES,
-    MAX_CONTENT_ROWS,
     MAX_DATA_SOURCE_BYTES,
     MAX_DEPENDENCY_WHEELS,
     MAX_LOGO_BYTES,
@@ -197,7 +196,9 @@ def _common_problems(
         problems.append("CHANGELOG.md is required, with a '## [<version>]' entry")
     elif not _changelog_has((ext_dir / "CHANGELOG.md").read_text("utf-8", "replace"), version):
         problems.append(f"CHANGELOG.md has no '## [{version}]' entry")
-    problems += listing_problems(manifest)
+    problems += listing_problems(
+        manifest, multiline_description=not str(manifest.get("key", "")).startswith(DATA_PREFIX)
+    )
     core = manifest.get("core")
     core_min = core.get("min") if isinstance(core, dict) else None
     if not isinstance(core_min, str) or not VERSION_RE.fullmatch(core_min):
@@ -305,8 +306,8 @@ def _data_problems(ext: Extension) -> list[str]:
     if len(content_files) > MAX_CONTENT_FILES:
         problems.append(f"{len(content_files)} content files (at most {MAX_CONTENT_FILES})")
 
-    allowed_sheets = teaxlib.community_content_sheets()
-    rows = 0
+    # The allowed sheets and the 5000-row cap are core's data-only rules: teax reports them
+    # below with the same wording core uses, so they are not repeated here.
     for rel in content_files:
         try:
             payload = loads_strict((ext.path / rel).read_bytes(), rel)
@@ -317,15 +318,9 @@ def _data_problems(ext: Extension) -> list[str]:
             problems.append(f"{rel} must be an object of sheet -> rows")
             continue
         for sheet, sheet_rows in payload.items():
-            if sheet not in allowed_sheets:
-                problems.append(f"{rel}: sheet {sheet!r} is not allowed in a data extension")
-            if isinstance(sheet_rows, list):
-                rows += len(sheet_rows)
-            else:
+            if not isinstance(sheet_rows, list):
                 problems.append(f"{rel}: sheet {sheet!r} must be a list of rows")
         problems += content_text_problems(rel, payload)
-    if rows > MAX_CONTENT_ROWS:
-        problems.append(f"{rows} content rows (a data extension has at most {MAX_CONTENT_ROWS})")
     problems += content_text_problems("extension.json", ext.manifest)
 
     lint_manifest, lint_problems = teaxlib.lint(ext.path)

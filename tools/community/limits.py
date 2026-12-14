@@ -22,6 +22,10 @@ TIER_DATA = "data"
 TIER_CODE = "code"
 
 # --- listing text (community contract §3) ------------------------------------------------
+# Each is at most Turbo EA's own limit, so the catalogue never drops an entry we publish:
+# core's catalogue (community_catalog.py) takes name <= 100, summary <= 160,
+# description <= 2000, reason <= 300; its data-only rules (teax.py) name <= 100,
+# description <= 2000 on a single line. tests/test_limits_vs_core.py pins the comparison.
 
 MAX_NAME_LENGTH = 80
 MAX_SUMMARY_LENGTH = 160
@@ -41,9 +45,13 @@ MAX_PR_FILES = 300
 # --- size and row caps -------------------------------------------------------------------
 
 MiB = 1024 * 1024
+# A data extension's files (core: at most 8 MiB unpacked, COMMUNITY_MAX_UNPACKED_BYTES).
 MAX_DATA_SOURCE_BYTES = 5 * MiB
-MAX_CONTENT_ROWS = 5000
+# The signed data bundle (core's catalogue drops a data entry over 5 MiB).
+MAX_DATA_BUNDLE_BYTES = 5 * MiB
+MAX_CONTENT_ROWS = 5000  # core: COMMUNITY_MAX_ROWS
 MAX_CONTENT_FILES = 50
+# An author-signed bundle (core's catalogue takes up to 20 MiB).
 MAX_CODE_BUNDLE_BYTES = 5 * MiB
 MAX_CODE_SOURCE_BYTES = 10 * MiB
 MAX_SOURCE_FILES = 500

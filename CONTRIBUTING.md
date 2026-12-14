@@ -88,15 +88,66 @@ new versions until that operator updates the key they trust; tell them in your c
    workspace export produces. Build the content on a test instance, export the workspace and
    copy the sheets you need. Allowed sheets: `CardTypeCategories`, `CardTypes`,
    `RelationTypes`, `StakeholderRoles`, `Principles`, `ComplianceRegs`, `ResourceTypes`,
-   `TagGroups`, `Tags`, `Cards`, `CardTags`, `Relations`. `Relations` and `CardTags` may only
-   point at cards the same pack ships, and `Tags` only at tag groups it ships. Extra card
-   fields go in the manifest's `metamodel.field_sections`, with built-in field types only.
-4. Check it: `python tools/teax.py lint extensions/<your login>/<name>`.
+   `TagGroups`, `Tags`, `Cards`, `CardTags`, `Relations`. The rules Turbo EA applies to this
+   data are in [What a data extension may do](#what-a-data-extension-may-do) below.
+4. Check it: `python tools/teax.py lint extensions/<your login>/<name>`. `teax lint` reports
+   every rule of the next section.
 5. Add `publishers/<your login>.json` (first submission only).
 6. Open the pull request against `main`. The checks report every problem at once in the
    job summary of **Submission rules**.
 7. When all checks are green, the pull request is merged. 72 hours after the merge, the
    publishing job signs the bundle and lists it.
+
+## What a data extension may do
+
+Turbo EA installs a data extension **append-only**: it adds rows and never changes or links
+to what an instance already has. It checks these rules when the pack is installed and again
+at every start, and `teax lint` reports them, so a pack that breaks one never gets past the
+checks here.
+
+**Links stay inside the pack.**
+
+- Relations, card tags, tags and child cards may only point at cards and tag groups that the
+  same version of your pack creates on that install. A relation of an existing relation type,
+  or a card of an existing card type, is fine; the types are vocabulary, not data.
+- A later version of your pack cannot link to what an earlier version created: each version's
+  links must point at rows that version itself creates.
+- If a card or tag group with the same name already exists on the instance, the pack does not
+  create it, so a link to it points at the administrator's own data: the install is refused.
+  Choose names that will not clash.
+
+**Fields added to existing card types** (`metamodel.field_sections`):
+
+- built-in field types only;
+- each field key starts with `comm_` (letters, digits and `_` after it, at most 64 in all);
+- a field is never `required`, and its `weight` is `0` or left out (Turbo EA sets it to 0, so
+  your fields never count in anyone's data quality score);
+- no `placement`: the instance decides where your section goes;
+- labels, group names, section names and their translations: plain single-line text of at
+  most 80 characters, no link (help texts: at most 200); at most 100 fields per section, 200
+  options per field, 50 subtypes per card type.
+
+**Ignored or refused.** A pack cannot set `built_in` on anything, make relation types or tag
+groups mandatory (`source_mandatory`, `target_mandatory`, `mandatory`), give `role_permissions`
+on a card type, or give a card an approval status other than draft. Any other value for these
+is refused; leave them out. Principles always arrive **inactive** and compliance regulations
+**disabled**: an administrator switches them on.
+
+**Limits.**
+
+- At most 5000 content rows, and at most 5 MiB of files (Turbo EA itself allows 8 MiB; this
+  library is stricter).
+- `version` is strictly `MAJOR.MINOR.PATCH` (digits only, no `v`, no pre-release).
+- `name`, `description`, `vendor`, `license` and `changelog` in `extension.json` are plain
+  text on **one line**, with no hidden or bidirectional characters (zero-width spaces and
+  joiners, direction marks, line separators). The description is at most 2000 characters;
+  put longer text in `README.md`. `vendor` and `license`: at most 100 characters,
+  `changelog`: at most 200. `homepage`, if set, is an `https://` URL.
+- Only the manifest keys Turbo EA knows for a data pack, and only `content` and `metamodel`
+  as capabilities.
+
+**Updates are quiet.** When an instance updates your data pack, its users get no notification;
+administrators see the new version on the Installed tab.
 
 ## An author-signed extension, step by step
 
@@ -181,16 +232,22 @@ Limits
 Listing text
 
 - `name`: at most 80 characters of ASCII letters, digits, spaces and `. , : ; ( ) & ' + / ! ? # _ -`.
-- `description`: at most 2000 characters; `summary` (if you set one in an author-signed
-  manifest; otherwise the first line of the description is used): at most 160.
-- No URL, web address, domain name, e-mail address, HTML or markdown link in any of them; no
-  control characters; no bidirectional-override or zero-width characters.
+- `description`: at most 2000 characters; one line in a data extension, line breaks allowed
+  in an author-signed one. `summary` (if you set one in an author-signed manifest; otherwise
+  the first line of the description is used): at most 160, one line.
+- No leading or trailing spaces; no URL, web address, domain name, e-mail address, HTML or
+  markdown link in any of them; no control characters; no hidden or bidirectional
+  characters: overrides, isolates, zero-width spaces and joiners, direction marks, line and
+  paragraph separators. Turbo EA drops a listing that carries one, even where a script such
+  as Persian would normally use a joiner; write the listing text without them (text inside
+  content files may keep them).
 - Inside content files and documents, every link is `https://`.
 
 Structure and size
 
 - The key has the right shape for its kind and its name part equals the folder name.
-- `teax lint` passes; a data extension also passes Turbo EA's data-only rules.
+- `teax lint` passes; a data extension also passes Turbo EA's data-only rules (see
+  [What a data extension may do](#what-a-data-extension-may-do)).
 - A non-empty `LICENSE`; a `CHANGELOG.md` entry `## [<version>]` for the version.
 - Data extension: at most 5 MiB in total and 5000 content rows; no `backend/`, `frontend/`
   or `dist/`.

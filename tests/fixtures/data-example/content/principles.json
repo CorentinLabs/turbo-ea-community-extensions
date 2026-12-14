@@ -5,7 +5,7 @@
       "description": "Use a managed platform service when one meets the need.",
       "rationale": "The provider patches and scales it, so the team does not.",
       "implications": "Self-hosting a commodity component needs a written reason.",
-      "is_active": true,
+      "is_active": false,
       "sort_order": 1
     },
     {
@@ -13,7 +13,7 @@
       "description": "Every environment is created from version-controlled definitions.",
       "rationale": "Environments can be rebuilt and reviewed like any other change.",
       "implications": "Changes made by hand in a console are reverted.",
-      "is_active": true,
+      "is_active": false,
       "sort_order": 2
     },
     {
@@ -21,7 +21,7 @@
       "description": "Assume any single component can fail at any time.",
       "rationale": "Cloud components fail independently and without notice.",
       "implications": "Every service has health checks, retries and a tested restore.",
-      "is_active": true,
+      "is_active": false,
       "sort_order": 3
     },
     {
@@ -29,7 +29,7 @@
       "description": "Identities get the narrowest access that lets them work.",
       "rationale": "A compromised identity can only do what it was allowed to do.",
       "implications": "Wildcard permissions are refused in review.",
-      "is_active": true,
+      "is_active": false,
       "sort_order": 4
     },
     {
@@ -37,7 +37,7 @@
       "description": "Every design states its expected running cost.",
       "rationale": "Usage-based pricing turns architecture choices into invoices.",
       "implications": "Budgets and alerts exist before a workload goes live. See https://www.finops.org for practices.",
-      "is_active": true,
+      "is_active": false,
       "sort_order": 5
     }
   ]

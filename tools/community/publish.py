@@ -55,12 +55,14 @@ from community.limits import (
     EXT_NAME_RE,
     INDEX_FORMAT,
     INDEX_FORMAT_VERSION,
+    MAX_DATA_BUNDLE_BYTES,
     MAX_INDEX_ENTRIES,
     MAX_LISTINGS_PER_PUBLISHER,
     PUBLISH_DELAY_SECONDS,
     PUBLISHER_RE,
     TIER_DATA,
     VERSION_RE,
+    human_bytes,
 )
 from community.records import (
     JSONProblemError,
@@ -216,6 +218,13 @@ def pack_data_bundle(ext: Extension, signing_key: str, out: Path) -> list[str]:
     return []
 
 
+def _too_big(label: str, size: int) -> str:
+    return (
+        f"{label}: the signed bundle is {size} bytes; Turbo EA lists a data bundle of at most "
+        f"{human_bytes(MAX_DATA_BUNDLE_BYTES)}"
+    )
+
+
 def _data_bundle(
     ext: Extension,
     target: Path,
@@ -246,6 +255,9 @@ def _data_bundle(
                 result.skipped += errors
                 return None
             fresh, _r, _m, _p = verify_signed_bundle(rebuilt.read_bytes(), public_key, label)
+        if len(data) > MAX_DATA_BUNDLE_BYTES:
+            result.skipped.append(_too_big(label, len(data)))
+            return None
         if fresh is None or fresh != manifest:
             result.skipped.append(
                 f"{label}: already on dist with a different signed manifest for the same "
@@ -269,6 +281,9 @@ def _data_bundle(
     manifest, _raw, members, problems = verify_signed_bundle(data, str(public_key), label)
     if problems or manifest is None:
         result.skipped += problems or [f"{label}: freshly packed bundle does not verify"]
+        return None
+    if len(data) > MAX_DATA_BUNDLE_BYTES:
+        result.skipped.append(_too_big(label, len(data)))
         return None
     allowed = {"CHANGELOG.md", "LICENSE", "README.md"}
     stray = [n for n in members if n not in allowed and not n.startswith("content/")]

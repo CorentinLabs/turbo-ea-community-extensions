@@ -39,7 +39,14 @@ INVISIBLE_CHARS = {
     "\uffa0": "HALFWIDTH HANGUL FILLER",
     "\u00ad": "SOFT HYPHEN",
     "\u034f": "COMBINING GRAPHEME JOINER",
+    "\u2028": "LINE SEPARATOR",
+    "\u2029": "PARAGRAPH SEPARATOR",
 }
+
+# Turbo EA's HIDDEN_CHARACTERS (bundle.py, mirrored in the vendored teax.py and used by the
+# catalogue parser): an index entry whose name, summary or description holds one of these is
+# dropped by every instance. Every one of them is in INVISIBLE_CHARS and is refused in listing
+# text (strict); tests/test_text.py pins that against teax.
 
 # A listing name is plain: ASCII letters, digits, spaces and a little punctuation.
 _PLAIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .,:;()&'+/!?#_-]*\Z")
@@ -72,9 +79,10 @@ _SCHEMELESS_DANGEROUS = re.compile(
 
 
 # Joiners and directional marks that Persian, Hindi, Arabic, Hebrew and emoji sequences need
-# to render correctly. Refusing them would refuse those languages, so free text keeps them;
-# only a listing name (plain ASCII) refuses them. Overrides, embeddings and isolates (the
-# Trojan Source characters) are refused everywhere.
+# to render correctly. Text inside content files keeps them. Listing text (name, summary,
+# description) and revocation reasons refuse them: Turbo EA's catalogue drops an entry that
+# carries one. Overrides, embeddings and isolates (the Trojan Source characters) are refused
+# everywhere.
 SCRIPT_MARKS = {"\u200c", "\u200d", "\u200e", "\u200f", "\u061c", "\u00ad"}
 
 
@@ -137,10 +145,15 @@ def name_problems(name: Any) -> list[str]:
 
 
 def free_text_problems(where: str, text: Any, max_length: int, *, multiline: bool) -> list[str]:
+    """Listing text and reasons, held to Turbo EA's catalogue rule (``_is_text``) or stricter:
+    non-empty, no leading or trailing whitespace, no control character (a newline only when
+    ``multiline``), none of core's hidden characters, and no link."""
     if not isinstance(text, str) or not text.strip():
         return [f"{where} must be a non-empty string"]
-    problems = invisible_char_problems(where, text)
+    problems = invisible_char_problems(where, text, strict=True)
     problems += control_char_problems(where, text, allow_newlines=multiline)
+    if text != text.strip():
+        problems.append(f"{where} has leading or trailing spaces or line breaks")
     if len(text) > max_length:
         problems.append(f"{where} is longer than {max_length} characters ({len(text)})")
     problems += link_problems(where, text)
@@ -164,12 +177,22 @@ def listing_summary(manifest: dict[str, Any]) -> str:
     return cut.rstrip(" ,;:") + "…"
 
 
-def listing_problems(manifest: dict[str, Any]) -> list[str]:
-    """Everything wrong with the text a listing shows in the catalogue."""
+def listing_problems(manifest: dict[str, Any], *, multiline_description: bool = True) -> list[str]:
+    """Everything wrong with the text a listing shows in the catalogue.
+
+    A data extension's description is one line (``multiline_description=False``): Turbo EA's
+    data-only rules refuse a line break in it.
+    """
     problems = name_problems(manifest.get("name"))
+    description = manifest.get("description")
     problems += free_text_problems(
-        "description", manifest.get("description"), MAX_DESCRIPTION_LENGTH, multiline=True
+        "description", description, MAX_DESCRIPTION_LENGTH, multiline=multiline_description
     )
+    if not multiline_description and isinstance(description, str) and "\n" in description:
+        problems.append(
+            "description: a data extension's description is a single line (Turbo EA refuses "
+            "line breaks in it); put longer text in README.md"
+        )
     if "summary" in manifest:
         problems += free_text_problems(
             "summary", manifest.get("summary"), MAX_SUMMARY_LENGTH, multiline=False
