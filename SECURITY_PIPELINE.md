@@ -15,6 +15,10 @@ live in [`tools/community/limits.py`](tools/community/limits.py).
 | Auto-merge submissions (`automerge.yml`) | `workflow_run`, every 30 min | contents + pull-requests write | none | — |
 | Publish index (`publish.yml`) | hourly, manual, push of `revoked.json` | contents write | `COMMUNITY_SIGNING_KEY` (environment `publish`, `main` only), in the "Build new versions" step only | — |
 
+Auto-merge and Publish run only on `main` and only while the repository variable
+`LIBRARY_ENABLED` is `true`, the owner's on-switch (`docs/owner-setup.md` §6); the other
+workflows run whatever its value.
+
 Required checks (branch protection on `main`), by exact name:
 
 `Submission rules`, `Submission scanners`, `Tests and lint`, `Secret scan`,

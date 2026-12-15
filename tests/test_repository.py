@@ -176,3 +176,33 @@ def test_codeowners_owns_everything_but_the_submission_folders():
         if line.strip() and not line.startswith("#")
     ]
     assert lines == [["*", "@vincentmakes"], ["/extensions/"], ["/publishers/"]]
+
+
+REPO_GUARD = "github.repository == 'vincentmakes/turbo-ea-community-extensions'"
+MAIN_GUARD = "github.ref == 'refs/heads/main'"
+ON_SWITCH = "vars.LIBRARY_ENABLED == 'true'"
+
+
+def job_condition(lines):
+    """The clauses of a job's own `if:` (split on `&&`), or None when it has none."""
+    found = [m.group(1) for line in lines if (m := re.match(r"^    if:\s*(.+?)\s*$", line))]
+    assert len(found) <= 1, found
+    return sorted(c.strip() for c in found[0].split("&&")) if found else None
+
+
+@pytest.mark.parametrize("name", ["automerge.yml", "publish.yml"])
+def test_merging_and_publishing_need_the_on_switch_on_main_here(name):
+    text = (ROOT / ".github" / "workflows" / name).read_text()
+    found = jobs(text)
+    assert found, name
+    for job, lines in found.items():
+        assert job_condition(lines) == sorted([REPO_GUARD, MAIN_GUARD, ON_SWITCH]), (name, job)
+
+
+@pytest.mark.parametrize(
+    "name", ["validate.yml", "ci.yml", "security.yml", "codeql.yml", "scorecard.yml"]
+)
+def test_checks_run_without_the_on_switch(name):
+    text = (ROOT / ".github" / "workflows" / name).read_text()
+    assert jobs(text), name
+    assert "LIBRARY_ENABLED" not in text, name

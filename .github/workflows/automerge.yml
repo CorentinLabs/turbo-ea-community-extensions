@@ -11,6 +11,9 @@
 #
 # The merge is a squash with the head commit pinned (`sha`): if anything was pushed after
 # the checks ran, GitHub refuses the merge. Eligibility is in tools/community/automerge.py.
+#
+# The job runs only on `main` and only while the repository variable LIBRARY_ENABLED is
+# `true` (the owner's on-switch, docs/owner-setup.md); otherwise every run shows as skipped.
 name: Auto-merge submissions
 
 on:
@@ -32,7 +35,7 @@ concurrency:
 jobs:
   merge:
     name: Merge eligible submissions
-    if: github.repository == 'vincentmakes/turbo-ea-community-extensions'
+    if: github.repository == 'vincentmakes/turbo-ea-community-extensions' && github.ref == 'refs/heads/main' && vars.LIBRARY_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

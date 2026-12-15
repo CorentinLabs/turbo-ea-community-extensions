@@ -9,6 +9,9 @@
 # The publisher reads the secret from the environment, removes it from there, and hands it
 # to teax in memory to sign data bundles. Without the secret the job still publishes
 # author-signed entries and the revocation lists, and says that it skipped data bundles.
+#
+# The job runs only while the repository variable LIBRARY_ENABLED is `true` (the owner's
+# on-switch, docs/owner-setup.md); otherwise every run, revocations included, is skipped.
 name: Publish index
 
 on:
@@ -28,7 +31,7 @@ concurrency:
 jobs:
   publish:
     name: Publish index and bundles
-    if: github.ref == 'refs/heads/main' && github.repository == 'vincentmakes/turbo-ea-community-extensions'
+    if: github.ref == 'refs/heads/main' && github.repository == 'vincentmakes/turbo-ea-community-extensions' && vars.LIBRARY_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: publish

@@ -2,6 +2,11 @@
 
 What the repository owner configures on GitHub, once, before the library takes submissions.
 None of it is done by the workflows; until it is done, the automation is not safe to rely on.
+Auto-merge and publish stay off until the last step (§6) switches them on; the checks on pull
+requests run from the first push.
+
+The default branch must be `main`: scheduled workflows run from the default branch, and the
+auto-merge and publish jobs run only there.
 
 ## 1. Before making the repository public
 
@@ -173,16 +178,52 @@ from `https://raw.githubusercontent.com/vincentmakes/turbo-ea-community-extensio
   - if the account is new to GitHub, the runs wait for "Approve and run"; approve them;
   - **Submission rules** fails with "touches files outside extensions/<login>/ and
     publishers/<login>.json";
-  - the auto-merge run's summary lists it as "left open";
+  - the auto-merge runs show as skipped while the library is switched off (§6); once it is
+    on, the next auto-merge run's summary lists it as "left open";
   - the merge box says a code-owner review is required and lists you as the code owner of
     the changed file; as the owner you also see the bypass option to merge without waiting
     for requirements (do not use it here); the second account has no merge button at all.
   If the merge box does not ask for your review, "Require review from Code Owners" is off or
   `.github/CODEOWNERS` has an error (GitHub shows CODEOWNERS errors when you open the file).
-  Close it without merging.
+  Leave it open; you close it in §6.
 - A test submission from the same account (a `publishers/<login>.json` and a data extension
-  under `extensions/<login>/`): every required check passes, no review is requested, and the
-  auto-merge job merges it with the title "Submission from <login>: …".
-- Run "Publish index" by hand once the key is in place: the summary must not show the
-  "skipped data bundles" notice.
+  under `extensions/<login>/`): every required check passes and no review is requested.
+  Leave it open; it is merged in §6.
 - Scorecard runs weekly and does not gate; read its results under Security → Code scanning.
+
+## 6. Switch the library on
+
+Do this last, only after the key, the `publish` environment, the rulesets and the test pull
+requests above are done. Until then every auto-merge and publish run shows as skipped; that is
+expected.
+
+Settings → Secrets and variables → Actions → **Variables** tab → **New repository variable**:
+name `LIBRARY_ENABLED`, value `true`. What you should see:
+
+- the next auto-merge run (within 30 minutes, or run "Auto-merge submissions" by hand) merges
+  the test submission from §5 with the title "Submission from <login>: …" and lists the
+  `tools/` test pull request as "left open". If more than 24 hours passed since the test
+  submission's checks ran, the summary lists it as left open with "check '<name>' is older
+  than 24 hours"; close and reopen the pull request to run the checks again, and the
+  following auto-merge run merges it. Once the `tools/` test pull request is listed as "left
+  open", close it without merging;
+- run "Publish index" by hand. The first run creates the `dist` branch with an `index.json`;
+  its "Revocations" summary says "0 listing(s) in the index; index changed", and a notice
+  from the "Build new versions" step says the test extension is waiting ("… h of the 72 h
+  since the last change on main");
+- the test extension is published by the first run at least 72 hours after its merge (the
+  hourly schedule, or run it by hand): the summary then says "1 listing(s) in the index;
+  index changed", and there is no notice "data bundle NOT built because
+  COMMUNITY_SIGNING_KEY is not available to this run". If there is, the `publish`
+  environment or its secret is wrong.
+
+## Switching it off
+
+Delete the variable `LIBRARY_ENABLED`, or set it to anything other than `true`, to pause
+merging and publishing while something is wrong with the pipeline itself. Runs then show as
+skipped; pull requests are still checked, and nothing is merged or published until you set it
+back to `true`.
+
+This also pauses the publishing of revocations: a change to `revoked.json` does not reach the
+index while the switch is off. For a single bad extension or publisher, revoke it instead
+(§4) and leave the switch on. The switch is for trouble with the pipeline.
