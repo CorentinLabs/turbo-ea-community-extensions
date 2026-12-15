@@ -206,3 +206,25 @@ def test_checks_run_without_the_on_switch(name):
     text = (ROOT / ".github" / "workflows" / name).read_text()
     assert jobs(text), name
     assert "LIBRARY_ENABLED" not in text, name
+
+
+def test_codeql_gates_always_and_uploads_only_from_a_public_repository():
+    text = (ROOT / ".github" / "workflows" / "codeql.yml").read_text()
+    assert jobs(text)
+    for job, lines in jobs(text).items():
+        assert job_condition(lines) is None, job
+    uploads = re.findall(r"^          upload:\s*(.+?)\s*$", text, re.M)
+    assert uploads == [
+        "${{ (github.event_name == 'pull_request' || github.event.repository.private)"
+        " && 'never' || 'always' }}"
+    ]
+    gate = "\n".join(steps(text)["Gate on findings"])
+    assert not re.search(r"^        if:", gate, re.M)
+
+
+def test_scorecard_is_skipped_while_the_repository_is_private():
+    text = (ROOT / ".github" / "workflows" / "scorecard.yml").read_text()
+    found = jobs(text)
+    assert found
+    for job, lines in found.items():
+        assert job_condition(lines) == ["${{ !github.event.repository.private }}"], job

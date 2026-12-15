@@ -123,7 +123,8 @@ core's `main` has a newer one.
 the workflows (`actions`). On a pull request the SARIF results gate through
 `community.cli sarif-gate`: any result of level `error` or with a security severity of 4.0
 or more fails. Upload happens on `main` and weekly; a pull request from a fork has no token
-that could upload.
+that could upload. While the repository is private nothing is uploaded (GitHub's code scanning
+needs a paid plan there) and the Scorecard job is skipped; the gate runs either way.
 
 ## Auto-merge
 

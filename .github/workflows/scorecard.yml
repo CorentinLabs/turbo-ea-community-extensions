@@ -1,5 +1,6 @@
 # OpenSSF Scorecard: weekly, informational (not a required check). Results go to the
-# Security tab.
+# Security tab. The job is skipped while the repository is private, because the upload needs
+# code scanning, which GitHub offers on a private repository only with a paid plan.
 #
 # TODO(owner): pin ossf/scorecard-action to a commit SHA and use it instead of the CLI; it
 # could not be pinned verifiably when this was written (no SHA available in core's
@@ -21,6 +22,7 @@ concurrency:
 jobs:
   scorecard:
     name: Scorecard
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

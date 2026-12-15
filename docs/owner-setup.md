@@ -59,6 +59,11 @@ auto-merge and publish jobs run only there.
    - Dependabot alerts and security updates **on**.
    - CodeQL: **default setup off**. `codeql.yml` is the advanced setup; with both on, the
      uploads conflict.
+   - While the repository is private, CodeQL does not upload its results to the Security tab
+     (it still analyses and gates every pull request), and Scorecard is skipped: its runs show
+     as skipped. GitHub offers code scanning on a private repository only with a paid plan.
+     Both start uploading on their own once the repository is public; there is nothing to
+     change.
 5. **Make the repository public** (Settings → General → Danger zone). Submissions need forks,
    and the index is read from the public `dist` branch.
 6. **Labels**: create a label `report` (the issue form applies it).
@@ -190,6 +195,8 @@ from `https://raw.githubusercontent.com/vincentmakes/turbo-ea-community-extensio
   under `extensions/<login>/`): every required check passes and no review is requested.
   Leave it open; it is merged in §6.
 - Scorecard runs weekly and does not gate; read its results under Security → Code scanning.
+  While the repository is private its runs show as skipped, and CodeQL uploads nothing to
+  that tab; both start on their own once the repository is public.
 
 ## 6. Switch the library on
 
