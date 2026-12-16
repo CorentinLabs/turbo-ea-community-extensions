@@ -128,10 +128,17 @@ checks here.
   options per field, 50 subtypes per card type.
 
 **Ignored or refused.** A pack cannot set `built_in` on anything, make relation types or tag
-groups mandatory (`source_mandatory`, `target_mandatory`, `mandatory`), give `role_permissions`
-on a card type, or give a card an approval status other than draft. Any other value for these
-is refused; leave them out. Principles always arrive **inactive** and compliance regulations
-**disabled**: an administrator switches them on.
+groups mandatory (`source_mandatory`, `target_mandatory`, `mandatory`), make a stakeholder role
+required (`required`), give `role_permissions` on a card type, or give a card an approval
+status other than draft. Any other value for these is refused; leave them out. Principles
+always arrive **inactive** and compliance regulations **disabled**: an administrator switches
+them on.
+
+A subtype your pack adds to an existing card type is left out when that card type has no
+subtypes yet on the instance and the instance lists Subtype among the type's required
+attributes: the first subtype would make Subtype required on every card of that type. The
+instance decides this when the pack is installed, so neither `teax lint` nor the checks here
+can see it. The pack still installs; only that subtype is not added.
 
 **Limits.**
 
