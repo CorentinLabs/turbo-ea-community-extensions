@@ -1,8 +1,26 @@
 {
   "format": "turbo-ea-community-extensions-index",
   "format_version": 1,
-  "generated_at": "2026-12-17T09:07:50Z",
-  "extensions": [],
+  "generated_at": "2026-12-19T08:56:07Z",
+  "extensions": [
+    {
+      "key": "community-vincentmakes--cloud-principles",
+      "tier": "data",
+      "publisher": "vincentmakes",
+      "name": "Cloud architecture principles",
+      "summary": "Five architecture principles for cloud workloads, each with a rationale and its implications, ready to adopt or adapt.",
+      "description": "Five architecture principles for cloud workloads, each with a rationale and its implications, ready to adopt or adapt.",
+      "version": "1.0.0",
+      "core_min": "2.247.0",
+      "capabilities": [
+        "content"
+      ],
+      "sha256": "edaafaaffe0c1fc2bc6f4e18c4633628ae7c03679097da5312f1f45aac1df185",
+      "size": 5045,
+      "published_at": "2026-12-19T08:56:07Z",
+      "publisher_key": null
+    }
+  ],
   "revoked": [],
   "revoked_publishers": []
 }
