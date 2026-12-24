@@ -1,4 +1,5 @@
-# The repository owner owns everything except the submission folders.
+# The repository owner owns everything except the submission folders and three pinned
+# requirement files.
 #
 # The main ruleset turns on "Require review from Code Owners" with 0 required approvals
 # (docs/owner-setup.md): a pull request that changes any owned path cannot be merged, by
@@ -6,6 +7,16 @@
 # extensions/<login>/** and publishers/<login>.json, which have no owner (the last matching
 # line wins, and a line with no owner removes ownership), so the auto-merge workflow can
 # merge them once every rule check has passed.
+#
+# The pinned requirements of the scanners, linters and tests have no owner either. A pull
+# request that changes only those can be merged by the owner by hand or by the auto-merge job,
+# and that job merges it only when it is a Dependabot security update
+# (tools/community/automerge.py). Each file is named, so that a new one is owned until it is
+# listed here. tools/requirements.txt, which the job with the signing key installs, and the .in
+# files stay owned.
 *               @vincentmakes
 /extensions/
 /publishers/
+/tools/requirements-dev.txt
+/tools/requirements-lint.txt
+/tools/requirements-scan.txt
