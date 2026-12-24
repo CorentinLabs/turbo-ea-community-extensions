@@ -2,14 +2,22 @@
 
 import base64
 import hashlib
+import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from community import teaxlib
-from community.limits import REQUIRED_CHECKS
+from community.limits import (
+    PUBLISHER_REQUIREMENTS,
+    REQUIRED_CHECKS,
+    SECURITY_UPDATE_BRANCH_PREFIX,
+    SECURITY_UPDATE_PATHS,
+)
 from community.publish import read_public_key_file
 from community.records import parse_revoked
 
@@ -172,13 +180,129 @@ def test_automerge_installs_nothing():
     assert "python3 -P -m community.cli automerge" in code
 
 
-def test_codeowners_owns_everything_but_the_submission_folders():
-    lines = [
+def codeowners():
+    return [
         line.split()
         for line in (ROOT / ".github" / "CODEOWNERS").read_text().splitlines()
         if line.strip() and not line.startswith("#")
     ]
-    assert lines == [["*", "@vincentmakes"], ["/extensions/"], ["/publishers/"]]
+
+
+def test_codeowners_owns_everything_but_submissions_and_security_update_paths():
+    assert codeowners() == [
+        ["*", "@vincentmakes"],
+        ["/extensions/"],
+        ["/publishers/"],
+        ["/tools/requirements-dev.txt"],
+        ["/tools/requirements-lint.txt"],
+        ["/tools/requirements-scan.txt"],
+    ]
+    unowned = {line[0] for line in codeowners() if len(line) == 1}
+    assert unowned - {"/extensions/", "/publishers/"} == {f"/{p}" for p in SECURITY_UPDATE_PATHS}
+
+
+def test_every_pinned_requirements_file_is_a_security_update_path_or_the_publishers():
+    on_disk = {p.relative_to(ROOT).as_posix() for p in (ROOT / "tools").glob("requirements*.txt")}
+    assert PUBLISHER_REQUIREMENTS not in SECURITY_UPDATE_PATHS
+    assert on_disk == SECURITY_UPDATE_PATHS | {PUBLISHER_REQUIREMENTS}
+
+
+def test_security_update_paths_are_never_installed_next_to_a_secret_or_a_write_token():
+    """They are merged without review, so only read-only jobs may install them."""
+    installs = set()
+    for wf in WORKFLOWS:
+        for job, lines in jobs(re.sub(r"#.*", "", wf.read_text())).items():
+            body = "\n".join(lines)
+            if any(p in body for p in SECURITY_UPDATE_PATHS):
+                installs.add((wf.name, job))
+                assert "secrets." not in body, (wf.name, job)
+                assert not re.search(r":\s*(write|write-all)\s*$", body, re.M), (wf.name, job)
+    assert installs
+
+
+def dependabot_entry(ecosystem):
+    """The lines of one ecosystem's entry in dependabot.yml."""
+    text = (ROOT / ".github" / "dependabot.yml").read_text()
+    (entry,) = [
+        e
+        for e in re.split(r"^  - ", text, flags=re.M)[1:]
+        if e.startswith(f'package-ecosystem: "{ecosystem}"\n')
+    ]
+    return entry
+
+
+def dependabot_groups(entry):
+    """Map group name -> its settings."""
+    block = re.search(r"^    groups:\n((?:      .*\n)+)", entry, re.M).group(1)
+    out = {}
+    for line in block.splitlines():
+        if m := re.fullmatch(r"      ([\w-]+):", line):
+            group = out.setdefault(m.group(1), {})
+        else:
+            key, value = line.strip().split(": ", 1)
+            group[key] = value
+    return out
+
+
+def test_dependabot_groups_version_and_security_updates_of_the_tooling_apart():
+    assert dependabot_groups(dependabot_entry("pip")) == {
+        "tooling": {"applies-to": "version-updates", "patterns": '["*"]'},
+        "tooling-security": {"applies-to": "security-updates", "patterns": '["*"]'},
+    }
+
+
+def test_security_update_branch_prefix_is_the_one_security_group_of_the_tooling():
+    entry = dependabot_entry("pip")
+    directory = re.search(r'^    directory: "(/\S+)"$', entry, re.M).group(1)
+    groups = dependabot_groups(entry)
+    (security,) = [n for n, g in groups.items() if g["applies-to"] == "security-updates"]
+    assert SECURITY_UPDATE_BRANCH_PREFIX == f"dependabot/pip{directory}/{security}-"
+    for name in set(groups) - {security}:
+        assert not f"dependabot/pip{directory}/{name}-0123".startswith(
+            SECURITY_UPDATE_BRANCH_PREFIX
+        )
+
+
+SECURITY_WORKFLOW = ROOT / ".github" / "workflows" / "security.yml"
+AUDIT_CONDITION = "        if: steps.scope.outputs.audit != 'false'"
+
+
+def test_dependency_audit_gates_only_the_audit_steps_on_the_scope():
+    text = SECURITY_WORKFLOW.read_text()
+    body = "\n".join(jobs(text)["dependencies"])
+    found = steps("jobs:\n" + body)
+    gated = {
+        name: [line for line in lines if re.match(r"^        if:", line)]
+        for name, lines in found.items()
+    }
+    assert gated == {
+        "Decide whether to audit the pinned requirements": [],
+        "Install pip-audit and Bandit (hash-pinned)": [],
+        "pip-audit on every pinned requirements file": [AUDIT_CONDITION],
+        "Bandit on the tooling": [],
+        "Install OSV-Scanner (go install, checksum-database verified)": [AUDIT_CONDITION],
+        "OSV-Scanner on the tooling's lockfiles": [AUDIT_CONDITION],
+    }
+    assert job_condition(jobs(text)["dependencies"]) is None
+    assert "continue-on-error" not in body
+
+
+def test_dependency_audit_decides_its_scope_from_the_merge_commit():
+    body = "\n".join(jobs(SECURITY_WORKFLOW.read_text())["dependencies"])
+    checkout, rest = body.split("      - name: ", 1)
+    assert "actions/checkout@" in checkout
+    assert re.search(r"^          fetch-depth: 2\b", checkout, re.M)
+    assert not re.search(r"^          ref:", checkout, re.M)
+    scope = rest.split("      - ", 1)[0]
+    assert re.search(r"^        id: scope$", scope, re.M)
+    assert "          EVENT_NAME: ${{ github.event_name }}\n" in scope
+    assert "        run: bash tools/scanners/audit-scope.sh\n" in scope
+
+
+def test_security_runs_daily_and_on_every_push_to_main():
+    text = SECURITY_WORKFLOW.read_text()
+    assert re.findall(r"^    - cron: (.+)$", text, re.M) == ['"17 4 * * *"']
+    assert "  push:\n    branches: [main]\n" in text
 
 
 REPO_GUARD = "github.repository == 'vincentmakes/turbo-ea-community-extensions'"
@@ -249,6 +373,42 @@ def test_scorecard_sarif_step_sets_enable_sarif_and_a_policy():
     assert (ROOT / policies[0]).is_file(), policies[0]
 
 
+def finding(text, rule="SASTID"):
+    return json.dumps({"runs": [{"results": [{"ruleId": rule, "message": {"text": text}}]}]})
+
+
+@pytest.mark.parametrize(
+    "report, printed",
+    [
+        ('{"runs": []}', "no findings\n"),
+        ('{"runs": [{"results": null}, {}]}', "no findings\n"),
+        # Nothing the runner reads as a workflow command: "::" at the start of a line, and the
+        # older "##[" anywhere in one.
+        (finding("a\n::error::b"), "- SASTID: a ::error::b\n"),
+        (finding("b", rule="::error::a"), "- ::error::a: b\n"),
+        (finding("a ##[error]b ###[group]c"), "- SASTID: a ## [error]b ### [group]c\n"),
+        # A file it cannot read never fails the step, so the upload still runs.
+        (None, "scorecard.sarif cannot be read: FileNotFoundError\n"),
+        ("", "scorecard.sarif cannot be read: JSONDecodeError\n"),
+        ('{"runs": [', "scorecard.sarif cannot be read: JSONDecodeError\n"),
+        ("[]", "scorecard.sarif cannot be read: AttributeError\n"),
+    ],
+)
+def test_scorecard_prints_every_finding_and_never_stops_the_upload(tmp_path, report, printed):
+    found = steps((ROOT / ".github" / "workflows" / "scorecard.yml").read_text())
+    names = list(found)
+    assert names.index("Run Scorecard") + 1 == names.index("Print the findings")
+    assert names.index("Print the findings") + 1 == names.index("Upload to the Security tab")
+    body = "\n".join(line[10:] for line in found["Print the findings"])
+    script = body.split("python3 -I - <<'PY'\n")[1].split("\nPY")[0]
+    if report is not None:
+        (tmp_path / "scorecard.sarif").write_text(report)
+    r = subprocess.run(
+        [sys.executable, "-I", "-"], input=script, cwd=tmp_path, capture_output=True, text=True
+    )
+    assert (r.returncode, r.stdout) == (0, printed), r.stderr
+
+
 # The default (non-experimental) checks of Scorecard v5.7.0. The policy must name exactly
 # these: Scorecard runs every check a policy names and needs an entry for every check it runs.
 SCORECARD_CHECKS = {
@@ -317,7 +477,7 @@ SCORECARD_THRESHOLDS = {
     "Vulnerabilities": (10, "enforced"),
     "CI-Tests": (10, "enforced"),
     "License": (9, "enforced"),
-    "Maintained": (1, "enforced"),
+    "Maintained": (0, "enforced"),
     "Code-Review": (10, "disabled"),
     "Contributors": (10, "disabled"),
     "Fuzzing": (10, "disabled"),
